@@ -1,0 +1,9 @@
+# DART 응답 캐시 — 재생성 가능하고, 전량 수집 시 수백 MB 로 불어난다.
+data/cache/
+data/eval_runs/
+# 사전 구축 인덱스·사업검색 DB — 재생성 가능한 대용량 바이너리(합 ~79MB).
+# 코드/문서만 버전관리하고 데이터 블롭은 추적하지 않는다(OneDrive 가 사본을 갖는다).
+data/*.sqlite3
+.env
+__pycache__/
+*.pyc
