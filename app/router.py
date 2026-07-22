@@ -53,6 +53,7 @@ class Intent(str, Enum):
     MNA = "인수합병"               # "OO 무슨 회사 인수했어? 영업양수도 있었어?"
     STOCK_OPTION = "스톡옵션"       # "OO 스톡옵션 부여 내역 · 행사가"
     TIMELINE = "타임라인"          # "OO 최근 몇 년간 무슨 일 있었어" — 회사 전체 사건
+    BRIEFING = "브리핑"            # "오늘 판단 필요한 공시" — 시장/워치리스트 모니터링
 
 
 # 예측 요구 신호. 이 표현이 있으면 회사가 특정돼도 거절한다.
@@ -98,6 +99,10 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     #   '매출' 로 재무와 겹칠 수 있으나(수주는 '매출 대비 %' 를 말한다), 여기가 먼저다.
     (Intent.SUPPLY_CONTRACT, ("공급계약", "수주", "단일판매", "납품계약", "수주잔고",
                              "수주 규모")),
+    # 커버리지 브리핑 — 시장/워치리스트에서 "판단 필요한 공시만". 회사 특정이 필요 없다.
+    (Intent.BRIEFING, ("브리핑", "판단이 필요한 공시", "판단 필요한 공시", "오늘 공시",
+                       "오늘의 공시", "중요 공시", "주요 공시 정리", "챙겨야 할 공시",
+                       "놓치면 안 되는 공시", "주목할 공시", "모니터링", "체크할 공시")),
     # 회사 전체 사건 타임라인 — "그동안 무슨 일". 특정 유형이 아니라 **연혁**을 묻는다.
     (Intent.TIMELINE, ("타임라인", "연혁", "무슨 일이 있었", "무슨 일이 있", "어떤 일이 있",
                        "그동안 무슨", "몇 년간", "지난 몇 년", "최근 몇 년", "히스토리",
@@ -157,7 +162,8 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
 # 이 질의들은 **특정 회사가 아니라 조건에 맞는 회사군**을 찾는다. 회사 해소 결과로
 # 되묻거나 막으면 기능 자체가 동작하지 않는다("반도체 업종 중 HBM" 의 '반도체' 가
 # SFA반도체·한미반도체… 로 해소돼 되묻기가 나온 사고가 있었다).
-COMPANY_OPTIONAL = (Intent.CROSS_SECTION, Intent.BUSINESS, Intent.THEME_SCREEN)
+COMPANY_OPTIONAL = (Intent.CROSS_SECTION, Intent.BUSINESS, Intent.THEME_SCREEN,
+                    Intent.BRIEFING)
 
 
 @dataclass

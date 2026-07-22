@@ -439,8 +439,31 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
     cand = route.company.resolved if route.company and route.company.resolved else None
     # ⚠️ 사업검색은 **회사를 특정하지 않는 게 정상**이다. 이 검사가 앞에 있으면
     #    아래 분기까지 도달하지 못하고 "회사가 특정되지 않아 조회할 수 없습니다" 로 막힌다.
-    if cand is None and route.intent not in (Intent.BUSINESS, Intent.THEME_SCREEN):
+    if cand is None and route.intent not in (Intent.BUSINESS, Intent.THEME_SCREEN,
+                                             Intent.BRIEFING):
         ev.reason = "회사가 특정되지 않아 조회할 수 없습니다."
+        return ev
+
+    # 커버리지 브리핑 — 시장/워치리스트 모니터링. 회사가 있으면 그 종목으로 좁힌다.
+    if route.intent is Intent.BRIEFING:
+        import briefing
+        tickers = [cand.ticker] if cand else None
+        try:
+            result = briefing.brief(tickers, days=7, client=client, min_score=0.5)
+        except Exception as exc:
+            ev.reason = f"브리핑 생성 중 오류가 발생했습니다({type(exc).__name__})."
+            return ev
+        if not result["items"]:
+            ev.reason = ("최근 7일간 판단이 필요한 수준의 공시가 선별되지 않았습니다.")
+            return ev
+        ev.sections.append(("커버리지 브리핑", briefing.render_brief(result)))
+        ev.stats["요약"] = [f"검토 {result['검토 대상 이벤트']}건 → "
+                          f"{result['브리핑 선별']}건 선별 "
+                          f"(리스크 공시 {result['리스크 공시']}건 포함)"]
+        for it in result["items"][:20]:
+            ev.add_citation({"rceptNo": it.rcept_no, "title": it.event_kind,
+                             "fileDate": it.file_date, "company": it.company})
+        ev.found = True
         return ev
 
     # 테마 × 공시 교차 스크리닝.
@@ -633,7 +656,7 @@ def fetch(route: Route, client: DartClient | None = None,
     # PEER 는 EXTENSION_MODULES 에 없다(build 시그니처가 달라 fetch_extension 안에서
     # 따로 처리). 디스패치 조건에서 빠뜨리면 조용히 일반 조회로 떨어진다 — 실제로 그랬다.
     if (route.intent in EXTENSION_MODULES or route.intent is Intent.PEER
-            or route.intent is Intent.TIMELINE
+            or route.intent in (Intent.TIMELINE, Intent.BRIEFING)
             or route.intent in (Intent.BUSINESS, Intent.THEME_SCREEN)):
         return fetch_extension(route, client)
     if route.intent is Intent.CROSS_SECTION:

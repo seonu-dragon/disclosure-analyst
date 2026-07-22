@@ -232,9 +232,36 @@ def t_theme_mna():
           all(h.rcept_nos for h in r.hits), "근거 없는 히트")
 
 
+# --------------------------------------------------------------- 커버리지 브리핑
+def t_briefing():
+    import briefing
+    from dart_client import DartClient
+    from datetime import date
+
+    # 리스크 제목 가중치 — 존속 위협이 자본조달 최고치를 넘어야 한다(항상 상단).
+    hit = briefing._risk_title_hit("주요사항보고서(회생절차개시신청)")
+    check("브리핑 · 회생절차 리스크 감지", hit is not None and hit[0] > 1.0, str(hit))
+    # ★ 노이즈 제거 — 병합·분할에 따른 거래정지는 리스크로 잡지 않는다.
+    check("브리핑 · 정기 거래정지는 리스크 아님",
+          briefing._risk_title_hit("주권매매거래정지(주식의 병합, 분할 등 전자등록)") is None)
+
+    c = DartClient()
+    r = briefing.brief(days=7, end=date(2026, 7, 17), client=c, min_score=0.5)
+    check("브리핑 · 선별 존재", len(r["items"]) > 0, str(r["브리핑 선별"]))
+    check("브리핑 · 리스크 공시 합류", r["리스크 공시"] > 0, str(r["리스크 공시"]))
+    # 리스크(존속 위협)가 상단(자본조달보다 높은 점수)에 오는가.
+    top = r["items"][0]
+    check("브리핑 · 최상단은 고위험", top.score >= 1.0, f"{top.score} {top.event_kind}")
+    check("브리핑 · 근거 인용", all(i.rcept_no for i in r["items"][:5]))
+
+    # include_risk=False 면 인덱스만(벌크 스캔 없음) — 부분 실패 허용의 기반.
+    r2 = briefing.brief(days=7, end=date(2026, 7, 17), include_risk=False)
+    check("브리핑 · 리스크 끄면 0건", r2["리스크 공시"] == 0)
+
+
 def main() -> int:
     for fn in (t_supply_contract, t_financials, t_mna, t_stock_option,
-               t_attachments, t_timeline, t_theme_mna):
+               t_attachments, t_timeline, t_theme_mna, t_briefing):
         print(f"\n--- {fn.__name__}")
         try:
             fn()

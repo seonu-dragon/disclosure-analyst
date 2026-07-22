@@ -44,6 +44,35 @@ DEFAULT_WEIGHT = 0.3
 DILUTIVE_KINDS = {"유상증자", "유무상증자", "전환사채", "신주인수권부사채", "감자"}
 
 
+# 리스크성 수시공시 — 제목만으로 긴급도가 갈리는 유형. 브리핑의 1급 대상이다.
+# (자본조달만 보던 인덱스로는 안 잡혔다. 짧은 창 벌크 스캔으로 합류시킨다.)
+#   가중치는 자본조달 최고치(≈1.0)를 넘겨 **존속 위협이 항상 상단**에 오게 한다.
+RISK_TITLE_WEIGHT = [
+    ("회생절차", 1.45, "존속 위협 — 회생절차"),
+    ("부도발생", 1.45, "존속 위협 — 부도"),
+    ("파산", 1.45, "존속 위협 — 파산"),
+    ("상장폐지", 1.40, "상장 위협 — 상장폐지 관련"),
+    ("해산사유", 1.35, "존속 위협 — 해산사유"),
+    ("감사의견거절", 1.35, "감사 비적정 — 의견거절"),
+    ("횡령", 1.30, "횡령·배임 발생"),
+    ("배임", 1.30, "횡령·배임 발생"),
+    # '거래정지' 는 뺐다 — 대부분 주식병합·분할·전자등록에 따른 **정기적 기술 정지**라
+    # 노이즈가 크다. 상장폐지에 따른 정지는 '상장폐지' 키워드가 이미 잡는다(실측 확인).
+    ("영업정지", 1.20, "영업 타격 — 영업정지"),
+    ("채권은행", 1.15, "채권은행 관리절차"),
+    ("불성실공시", 0.95, "공시 신뢰성 — 불성실공시"),
+    ("소송등의제기", 0.90, "소송 제기"),
+    ("신주발행금지", 0.95, "자본조달 제동 — 가처분"),
+]
+
+
+def _risk_title_hit(title: str) -> tuple[float, str] | None:
+    for key, weight, label in RISK_TITLE_WEIGHT:
+        if key in title:
+            return weight, label
+    return None
+
+
 def _size_score(dilution_pct: float | None) -> float:
     if dilution_pct is None:
         return 0.4                     # 알 수 없음 — 중립보다 약간 낮게
@@ -72,7 +101,11 @@ class BriefItem:
         return f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={self.rcept_no}"
 
     def line(self) -> str:
-        head = f"{self.score:4.2f}  {self.company}({self.ticker}) {self.event_kind}"
+        kind = self.event_kind
+        rt = self.values.get("riskTitle")
+        if rt:                     # 리스크 공시는 실제 제목을 보여준다
+            kind = rt[:40]
+        head = f"{self.score:4.2f}  {self.company}({self.ticker}) {kind}"
         why = " · ".join(self.reasons)
         return f"{head}\n        {why}\n        {self.url}"
 
@@ -121,12 +154,42 @@ def score_event(row: dict) -> BriefItem:
     )
 
 
+def _risk_items(begin: date, end: date, tickers: set[str] | None,
+                client) -> list[BriefItem]:
+    """짧은 창 벌크 스캔으로 리스크성 수시공시(회생·부도·영업정지·소송 등)를 모은다.
+
+    인덱스(자본조달)로는 안 잡히지만 브리핑의 1급 대상이다. 창이 짧아(브리핑은 3~7일)
+    벌크 스캔이 싸다 — 3일 ≈ 1,400건·4초로 확인됐다(크로스섹션의 2년 스캔과는 다르다).
+    """
+    rows, _ = client.list_disclosures(begin, end, corp_cls=("K", "Y"))
+    seen: set[str] = set()
+    out: list[BriefItem] = []
+    for r in rows:
+        if tickers and r["ticker"] not in tickers:
+            continue
+        hit = _risk_title_hit(r["title"])
+        if not hit or r["rceptNo"] in seen:
+            continue
+        seen.add(r["rceptNo"])
+        weight, label = hit
+        corrected = "정정" in r["title"]
+        out.append(BriefItem(
+            rcept_no=r["rceptNo"], ticker=r["ticker"], company=r["company"],
+            event_kind="리스크 공시", file_date=r["fileDate"],
+            score=round(weight - (0.1 if corrected else 0), 3),
+            reasons=[label] + (["[정정]"] if corrected else []),
+            values={"riskTitle": r["title"]}))
+    return out
+
+
 def brief(tickers: list[str] | None = None, *, days: int = 3,
           end: date | None = None, min_score: float = 0.35,
-          limit: int = 20) -> dict:
+          limit: int = 20, client=None, include_risk: bool = True) -> dict:
     """등록 종목군(없으면 전체)의 최근 공시 중 판단이 필요한 것만.
 
-    인덱스만 읽는다 — API 호출 0회. 브리핑은 매일 도는 기능이라 라이브 조회로는 못 버틴다.
+    자본조달은 인덱스에서(API 0회), 리스크성 수시공시(회생·부도·영업정지·소송)는
+    짧은 창 벌크 스캔에서 모아 합친다. 리스크 스캔은 `client` 가 있고 `include_risk`
+    일 때만 돈다 — 실패해도 인덱스 브리핑은 그대로 나간다(부분 실패 허용).
     """
     conn = index_store.connect()
     end = end or date.today()
@@ -134,12 +197,22 @@ def brief(tickers: list[str] | None = None, *, days: int = 3,
 
     rows = index_store.query_events(
         conn, begin=begin.isoformat(), end=end.isoformat(), limit=2000)
-    if tickers:
-        want = {t.zfill(6) for t in tickers}
+    want = {t.zfill(6) for t in tickers} if tickers else None
+    if want:
         rows = [r for r in rows if r["ticker"] in want]
 
     items = [score_event(r) for r in rows]
     items = [i for i in items if i.score >= min_score]
+
+    risk_count = 0
+    if include_risk and client is not None:
+        try:
+            risk = _risk_items(begin, end, want, client)
+            risk_count = len(risk)
+            items.extend(risk)          # 리스크는 min_score 필터를 거치지 않는다(항상 상단)
+        except Exception:
+            pass                        # 벌크 스캔 실패는 인덱스 브리핑을 막지 않는다
+
     items.sort(key=lambda i: (-i.score, i.file_date))
 
     # 수집 결손을 브리핑에도 그대로 노출한다. 조용히 빠진 날은 "공시 없음" 으로 보인다.
@@ -151,13 +224,14 @@ def brief(tickers: list[str] | None = None, *, days: int = 3,
     return {
         "기간": f"{begin} ~ {end}",
         "대상": f"{len(tickers)}종목" if tickers else "전체",
-        "검토 대상 이벤트": len(rows),
+        "검토 대상 이벤트": len(rows) + risk_count,
+        "리스크 공시": risk_count,
         "브리핑 선별": len(items),
         "items": items[:limit],
         "미수집일": missing,
-        "_점수한계": ("현재 점수는 '유형 가중치 × 희석률'만 반영합니다. "
-                    "기획서의 세 번째 항(과거 유사 공시의 평균 주가 반응)은 "
-                    "레이어2 미구현으로 빠져 있습니다."),
+        "_점수한계": ("점수는 '유형 가중치 × 희석률' + 리스크성 공시(회생·부도·영업정지·"
+                    "소송 등) 가산으로 냅니다. 기획서의 세 번째 항(과거 유사 공시의 "
+                    "평균 주가 반응)은 레이어2 미구현으로 빠져 있습니다."),
     }
 
 
