@@ -459,7 +459,8 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
             term = business_index.query_term(
                 re.split(r"중\s|중에서|중에", route.query)[0])
             term = re.sub(r"(감사의견|비적정|의견거절|한정의견|계속기업|소송|회생|"
-                          r"부도|영업정지|파산|리스크|만기|미상환|상환|차환)", "",
+                          r"부도|영업정지|파산|리스크|만기|미상환|상환|차환|"
+                          r"인수|양수도|M&A|지분|타법인 주식|타법인)", "",
                           term).strip()
             if not term:
                 ev.reason = "어떤 사업 분야인지 알려주세요 (예: '수소', '건설')."
@@ -473,6 +474,10 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
                 return ev
             ev.sections.append(("테마 리스크 스크리닝", rr.render()))
             ev.stats["요약"] = [f"'{term}' {rr.checked}개사 확인 → {len(rr.hits)}개사 신호"]
+            for h in rr.hits[:20]:
+                for rc in h.rcept_nos:
+                    ev.add_citation({"rceptNo": rc, "title": risk_kind,
+                                     "fileDate": "", "company": h.company})
             ev.found = True
             return ev
 
@@ -530,6 +535,27 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
         for h in hits[:15]:
             ev.add_citation({"rceptNo": h.rcept_no, "title": "사업보고서",
                              "fileDate": h.file_date, "company": h.company})
+        ev.found = True
+        return ev
+
+    # 이벤트 타임라인은 인덱스 + 라이브(리스크·M&A) 를 합쳐 build 시그니처가 달라 따로 처리.
+    if route.intent is Intent.TIMELINE:
+        import timeline
+        try:
+            tl = timeline.build(cand.ticker, client=client, enrich=True)
+        except Exception as exc:
+            ev.reason = f"타임라인 생성 중 오류가 발생했습니다({type(exc).__name__})."
+            return ev
+        if not tl.events:
+            ev.reason = (f"{cand.name}({cand.ticker})의 최근 자본조달·리스크·M&A "
+                         f"이벤트가 확인되지 않습니다.")
+            return ev
+        ev.sections.append(("이벤트 타임라인", tl.render()))
+        if tl.signals:
+            ev.stats["요약"] = tl.signals
+        for rc in tl.rcept_nos:
+            ev.add_citation({"rceptNo": rc, "title": "타임라인 이벤트",
+                             "fileDate": "", "company": cand.name})
         ev.found = True
         return ev
 
@@ -607,6 +633,7 @@ def fetch(route: Route, client: DartClient | None = None,
     # PEER 는 EXTENSION_MODULES 에 없다(build 시그니처가 달라 fetch_extension 안에서
     # 따로 처리). 디스패치 조건에서 빠뜨리면 조용히 일반 조회로 떨어진다 — 실제로 그랬다.
     if (route.intent in EXTENSION_MODULES or route.intent is Intent.PEER
+            or route.intent is Intent.TIMELINE
             or route.intent in (Intent.BUSINESS, Intent.THEME_SCREEN)):
         return fetch_extension(route, client)
     if route.intent is Intent.CROSS_SECTION:

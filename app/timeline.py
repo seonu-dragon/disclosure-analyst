@@ -35,6 +35,8 @@ class TimelineEvent:
     round_no: int | None
     values: dict
     absent: list
+    detail: str = ""          # 인덱스 밖(리스크·M&A) 이벤트의 자유서술 요약
+    severity: int = 0         # 0=자본조달 / 1=사안별 / 2=영업·재무 타격 / 3=존속 위협
 
     @property
     def url(self) -> str:
@@ -42,6 +44,10 @@ class TimelineEvent:
 
     def headline(self) -> str:
         v = self.values
+        # 인덱스 밖 이벤트(리스크·M&A)는 자유서술 요약을 쓴다.
+        if not v and self.detail:
+            mark = "★ " if self.severity >= 2 else ""
+            return f"{mark}{self.kind} · {self.detail}"
         bits = [self.kind]
         if self.round_no:
             bits.append(f"제{self.round_no}회차")
@@ -69,6 +75,19 @@ class Timeline:
     def funding_events(self) -> list[TimelineEvent]:
         return [e for e in self.events if e.kind in FUNDING_KINDS]
 
+    @property
+    def rcept_nos(self) -> list[str]:
+        return [e.rcept_no for e in self.events if e.rcept_no][:20]
+
+    @property
+    def signals(self) -> list[str]:
+        return self.open_risks()
+
+    # retrieval.fetch_extension 의 has_body 판정용
+    @property
+    def records(self):
+        return self.events
+
     def open_risks(self, today: date | None = None) -> list[str]:
         """미결 이벤트. **계산 가능한 것만** 말하고, 나머지는 한계로 밝힌다."""
         today = today or date.today()
@@ -90,14 +109,14 @@ class Timeline:
                     pending_dilution += pct
 
         if pending_dilution:
-            risks.append(f"▶ 미행사 물량 합산 잠재 희석 약 {pending_dilution:.1f}% "
+            risks.append(f"미행사 물량 합산 잠재 희석 약 {pending_dilution:.1f}% "
                          f"(발행 시점 기준 단순 합산 — 이미 전환된 분은 차감되지 않음)")
 
         # 2) 자본조달 반복
         funding = self.funding_events
         if len(funding) >= 3:
             total = sum(e.values.get("amount", 0) for e in funding)
-            risks.append(f"▶ 조회 기간 내 자본조달 {len(funding)}회"
+            risks.append(f"조회 기간 내 자본조달 {len(funding)}회"
                          + (f", 합계 {total / 1e8:,.0f}억원" if total else "")
                          + " — 반복 조달 패턴")
 
@@ -107,13 +126,24 @@ class Timeline:
             if fp and fp <= 70.5:
                 risks.append(f"{e.date} {e.kind} — 리픽싱 하한이 전환가의 {fp}% "
                              f"(규정 최저한도 수준, 주가 하락 시 희석 확대 여지 큼)")
+
+        # 4) 존속·영업 타격 이벤트(회생·부도·영업정지·소송 등) — 신규 커버리지의 1급 경고
+        severe = [e for e in self.events if e.severity >= 3]
+        if severe:
+            risks.append("존속 관련 사건: "
+                         + ", ".join(f"{e.kind}({e.date})" for e in severe))
+        struck = [e for e in self.events if e.severity == 2]
+        if struck:
+            risks.append("영업·재무 타격 사건: "
+                         + ", ".join(f"{e.kind}({e.date})" for e in struck[:5]))
         return risks
 
     def render(self, today: date | None = None) -> str:
         head = f"[이벤트 타임라인] {self.company}({self.ticker})"
         if self.period:
             head += f"  {self.period[0]} ~ {self.period[1]}"
-        lines = [head, f"이벤트 {len(self.events)}건 (자본조달 {len(self.funding_events)}회)", ""]
+        lines = [head, f"이벤트 {len(self.events)}건 "
+                 f"(자본조달 {len(self.funding_events)}회)", ""]
         for e in self.events:
             lines.append(f"  {e.date}  {e.headline()}")
             lines.append(f"             {e.url}")
@@ -124,13 +154,57 @@ class Timeline:
             for r in risks:
                 lines.append(f"  ! {r}")
         lines.append("")
-        lines.append("※ 미전환 사채의 실제 잔량은 전환청구권행사 공시 본문에만 있어 "
+        lines.append("※ 자본조달 이벤트는 사전 구축 인덱스, 리스크·M&A 는 라이브 조회 결과다. "
+                     "미전환 사채의 실제 잔량은 전환청구권행사 공시 본문에만 있어 "
                      "이 타임라인에는 반영되지 않았습니다(별도 조회 필요).")
         return "\n".join(lines)
 
 
+def _risk_events(ticker: str, client, begin: str | None) -> list[TimelineEvent]:
+    """소송·부도·영업정지·회생 등 생존 리스크 이벤트를 타임라인 항목으로."""
+    import distress
+    b = (begin or "20230101").replace("-", "")
+    prof = distress.build(ticker, begin=b, client=client)
+    out: list[TimelineEvent] = []
+    for e in prof.events:
+        det = e.fields.get("case") or e.fields.get("reason") or e.fields.get("who") or ""
+        out.append(TimelineEvent(date=e.date, kind=e.kind, rcept_no=e.rcept_no,
+                                 round_no=None, values={}, absent=[],
+                                 detail=det[:60], severity=e.severity))
+    return out
+
+
+def _mna_events(ticker: str, client, begin: str | None) -> list[TimelineEvent]:
+    """타법인 주식·영업 양수도 등 M&A·구조조정 이벤트."""
+    import mna
+    b = (begin or "20230101").replace("-", "")
+    prof = mna.build(ticker, begin=b, client=client)
+    out: list[TimelineEvent] = []
+    for e in prof.events:
+        tgt = e.fields.get("target", "")
+        amt = e.fields.get("amount")
+        det = tgt[:30]
+        if amt:
+            from mna import _won
+            det += f" {_won(amt)}"
+            r = e.asset_ratio
+            if r is not None:
+                det += f" (총자산 {r:.0f}%)"
+        # 총자산 대비 중대 거래는 영업 타격 수준(2)으로 본다.
+        out.append(TimelineEvent(date=e.date, kind=e.kind, rcept_no=e.rcept_no,
+                                 round_no=None, values={}, absent=[],
+                                 detail=det, severity=2 if e.material else 1))
+    return out
+
+
 def build(ticker: str, *, begin: str | None = None, end: str | None = None,
-          conn=None) -> Timeline:
+          conn=None, client=None, enrich: bool = True) -> Timeline:
+    """회사 전체 이벤트를 시간축에 편다.
+
+    자본조달(인덱스)에 더해, `client` 가 있고 `enrich=True` 면 리스크·M&A 이벤트를
+    라이브로 합쳐 **한 화면에 회사 전체 사건**을 세운다. 신규 커버리지 개시가 이 기능의
+    노림수다. 라이브 조회가 실패해도 인덱스 타임라인은 그대로 나간다(부분 실패 허용).
+    """
     conn = conn or index_store.connect()
     rows = index_store.query_events(conn, ticker=ticker.zfill(6),
                                     begin=begin, end=end, limit=500)
@@ -139,10 +213,24 @@ def build(ticker: str, *, begin: str | None = None, end: str | None = None,
                             rcept_no=r["rcept_no"], round_no=r["round_no"],
                             values=r["values"], absent=r["absent"])
               for r in rows]
+
+    if enrich and client is not None:
+        for source in (_risk_events, _mna_events):
+            try:
+                events.extend(source(ticker, client, begin))
+            except Exception:
+                pass          # 라이브 조회 실패는 인덱스 타임라인을 막지 않는다
+        if not company:
+            company = next((e.detail for e in events if e.detail), "") and company
+
     events.sort(key=lambda e: e.date)
     cov = conn.execute("SELECT MIN(day) a, MAX(day) b FROM ingest_log").fetchone()
+    # 표시 기간은 실제 이벤트 범위로 맞춘다 — 리스크 이벤트가 인덱스 시작보다 앞설 수 있다.
+    dated = [e.date for e in events if e.date]
+    lo = min(dated) if dated else (begin or cov["a"])
+    hi = max(dated) if dated else (end or cov["b"])
     return Timeline(ticker=ticker.zfill(6), company=company, events=events,
-                    period=(begin or cov["a"], end or cov["b"]))
+                    period=(begin or lo, end or hi))
 
 
 if __name__ == "__main__":

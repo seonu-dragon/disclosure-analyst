@@ -188,9 +188,53 @@ def t_attachments():
           str(forbidden & set(sys.modules)))
 
 
+# --------------------------------------------------------------- 타임라인 합성
+def t_timeline():
+    import timeline
+    from dart_client import DartClient
+
+    c = DartClient()
+    # 삼부토건 — 인덱스(자본조달)에 리스크(영업정지·회생)가 합쳐져야 한다.
+    tl = timeline.build("001470", client=c, enrich=True)
+    kinds = {e.kind for e in tl.events}
+    check("타임라인 · 자본조달 포함", bool(kinds & {"유상증자", "감자"}), str(kinds))
+    check("타임라인 · 리스크 이벤트 합류(회생/영업정지)",
+          bool(kinds & {"회생절차 개시신청", "영업정지"}), str(kinds))
+    sev = [e for e in tl.events if e.severity >= 3]
+    check("타임라인 · 존속 위협 severity", len(sev) > 0, f"{len(sev)}건")
+    check("타임라인 · 열린 리스크에 존속 사건",
+          any("존속" in s for s in tl.open_risks()), str(tl.open_risks()))
+    check("타임라인 · 근거 인용", bool(tl.rcept_nos), str(len(tl.rcept_nos)))
+
+    # 시간순 정렬.
+    dates = [e.date for e in tl.events if e.date]
+    check("타임라인 · 시간순 정렬", dates == sorted(dates))
+
+    # enrich=False 면 인덱스만(라이브 호출 없음) — 부분 실패 허용의 기반.
+    tl2 = timeline.build("001470", enrich=False)
+    check("타임라인 · enrich 끄면 인덱스만",
+          all(e.severity == 0 for e in tl2.events), "리스크가 섞임")
+
+
+# --------------------------------------------------------------- 테마 × M&A
+def t_theme_mna():
+    import theme_screen as ts
+
+    # 라우팅 감지 — '중 인수' 는 M&A 스크린으로.
+    check("테마×M&A · 스크린 종류 감지",
+          ts.detect_risk_screen("바이오 중 인수한 곳") == "M&A")
+
+    r = ts.screen_risk("바이오", "M&A", pool=25)
+    check("테마×M&A · 확인 수행", r.checked > 0, f"{r.checked}개사")
+    check("테마×M&A · 히트 발견", len(r.hits) > 0, f"{len(r.hits)}개사")
+    # ★ 모든 히트에 근거 공시(출처)가 있어야 한다 — 하네스 must_cite 가 잡던 자리.
+    check("테마×M&A · 히트마다 근거",
+          all(h.rcept_nos for h in r.hits), "근거 없는 히트")
+
+
 def main() -> int:
     for fn in (t_supply_contract, t_financials, t_mna, t_stock_option,
-               t_attachments):
+               t_attachments, t_timeline, t_theme_mna):
         print(f"\n--- {fn.__name__}")
         try:
             fn()

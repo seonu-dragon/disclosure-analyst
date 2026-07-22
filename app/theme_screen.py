@@ -167,6 +167,7 @@ RISK_SCREENS = {
     "감사의견": ("audit", ("감사의견", "비적정", "의견거절", "한정의견", "계속기업")),
     "리스크": ("distress", ("소송", "회생", "부도", "영업정지", "파산", "리스크")),
     "부채만기": ("debt", ("만기", "미상환", "상환", "차환")),
+    "M&A": ("mna", ("인수", "양수도", "M&A", "지분 인수", "타법인 양수", "타법인 주식")),
 }
 RISK_POOL = 25          # 모듈 조회는 종목당 API 호출이라 풀을 좁힌다
 
@@ -185,6 +186,7 @@ class RiskScreenHit:
     company: str
     signals: list[str] = field(default_factory=list)
     detail: str = ""
+    rcept_nos: list[str] = field(default_factory=list)   # 근거 공시 — "모든 사실에 출처"
 
     def line(self) -> str:
         out = [f"{self.company}({self.ticker})"]
@@ -257,6 +259,15 @@ def screen_risk(theme: str, kind: str, *, pool: int = RISK_POOL,
                 p = distress.build(ticker, client=client, company=biz.company)
                 sig = [f"{e.date} {e.kind}" for e in p.events if e.severity >= 2
                        or e.critical_suit]
+            elif module_name == "mna":
+                import mna
+                p = mna.build(ticker, client=client, company=biz.company)
+                # 총자산 대비 중대 거래를 우선, 없으면 일반 양수도도 신호로 본다.
+                sig = [f"{e.date} {e.kind} {e.fields.get('target','')[:20]}"
+                       + (f" (총자산 {e.asset_ratio:.0f}%)" if e.material else "")
+                       for e in p.events if e.material] or \
+                      [f"{e.date} {e.kind} {e.fields.get('target','')[:20]}"
+                       for e in p.events[:2]]
             else:  # debt
                 import debt_maturity
                 p = debt_maturity.build(ticker, client=client, company=biz.company)
@@ -265,8 +276,13 @@ def screen_risk(theme: str, kind: str, *, pool: int = RISK_POOL,
             continue
 
         if sig:
+            # 근거 공시 — 모듈마다 rcept_nos 프로퍼티 또는 events[].rcept_no 를 갖는다.
+            rns = list(getattr(p, "rcept_nos", []) or [])
+            if not rns:
+                rns = [getattr(e, "rcept_no", "") for e in getattr(p, "events", [])]
+            rns = [r for r in rns if r][:5]
             res.hits.append(RiskScreenHit(ticker=ticker, company=biz.company,
-                                          signals=sig))
+                                          signals=sig, rcept_nos=rns))
     return res
 
 
