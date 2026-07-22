@@ -259,9 +259,61 @@ def t_briefing():
     check("브리핑 · 리스크 끄면 0건", r2["리스크 공시"] == 0)
 
 
+# --------------------------------------------------------------- 직원 고용현황
+def t_employment():
+    import employment as emp
+
+    prof = emp.build("001470", company="삼부토건")   # 구조조정 회사
+    check("고용 · 연도 존재", len(prof.years) >= 2, f"{len(prof.years)}개년")
+    check("고용 · 총원 집계", prof.years[0].total > 0, str(prof.years[0].total))
+    check("고용 · 직원 급감 신호",
+          any("급감" in s and "구조조정" in s for s in prof.signals),
+          " ".join(prof.signals))
+    check("고용 · 근거 인용", bool(prof.rcept_nos))
+
+    # 정규직+계약직 합산 로직 — 급감 방향(부호)이 맞는가.
+    y_new = emp.YearEmployment("2025", total=176, regular=157, contract=19)
+    y_old = emp.YearEmployment("2024", total=242, regular=209, contract=33)
+    p = emp.EmploymentProfile(ticker="001470")
+    p.years = [y_new, y_old]
+    check("고용 · 급감만 ★ 표시", any(s.startswith("★") for s in p.signals))
+
+    # 급증은 구조조정 아님.
+    p2 = emp.EmploymentProfile(ticker="x")
+    p2.years = [emp.YearEmployment("2025", total=300, regular=290, contract=10),
+                emp.YearEmployment("2024", total=200, regular=195, contract=5)]
+    check("고용 · 급증은 확장으로", any("확장" in s for s in p2.signals))
+
+    empty = emp.build("000000", company="없는회사")
+    check("고용 · 미존재는 note", not empty.years and bool(empty.note))
+
+
+# --------------------------------------------------------------- ② 임팩트(비주가)
+def t_impact():
+    import impact
+    import entities
+    import retrieval
+    import router
+    from dart_client import DartClient
+
+    idx = entities.EntityIndex()
+    r = router.route("삼부토건 유상증자 영향 분석해줘", idx)
+    check("임팩트 · IMPACT 라우팅", r.intent is router.Intent.IMPACT, r.intent.value)
+    ev = retrieval.fetch(r, DartClient())
+    block = impact.comparable_block(ev.events, ticker="001470")
+    check("임팩트 · 비교군 생성", "비교군" in block, block[:60])
+    check("임팩트 · 회사 과거 이력", "과거" in block and "이력" in block)
+    # ★ 주가 반응을 지어내지 않는다 — '계산 불가' 를 명시한다.
+    check("임팩트 · 주가 반응 미산출 명시", "계산 불가" in block)
+
+    # 정형 이벤트가 없으면 빈 문자열(허위 비교군 금지).
+    check("임팩트 · 이벤트 없으면 빈 블록", impact.comparable_block([]) == "")
+
+
 def main() -> int:
     for fn in (t_supply_contract, t_financials, t_mna, t_stock_option,
-               t_attachments, t_timeline, t_theme_mna, t_briefing):
+               t_attachments, t_timeline, t_theme_mna, t_briefing,
+               t_employment, t_impact):
         print(f"\n--- {fn.__name__}")
         try:
             fn()

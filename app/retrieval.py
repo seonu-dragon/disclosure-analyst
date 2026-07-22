@@ -423,6 +423,7 @@ EXTENSION_MODULES = {
     Intent.FINANCIALS: ("financials", "재무 실적"),
     Intent.MNA: ("mna", "M&A·구조조정"),
     Intent.STOCK_OPTION: ("stock_option", "스톡옵션 부여"),
+    Intent.EMPLOYMENT: ("employment", "직원 고용현황"),
 }
 
 

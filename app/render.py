@@ -307,6 +307,19 @@ def render(ev: Evidence) -> Answer:
         for d in ev.disclosures[:10]:
             parts.append(f"  {d['fileDate']} {d['title']}")
 
+    # ② 임팩트 리포트의 주가 없이 가능한 부분 — 유사 조건 비교군 + 회사 과거 동일 이벤트.
+    # (주가 반응은 못 하지만 "무엇과 비교할지" 는 인덱스로 만든다.)
+    if route.intent is Intent.IMPACT and ev.events:
+        try:
+            import impact
+            tk = company.ticker if company else ""
+            block = impact.comparable_block(ev.events, ticker=tk)
+            if block:
+                parts.append("")
+                parts.append(block)
+        except Exception:
+            pass
+
     return Answer("\n".join(parts).strip(), citations=ev.citations)
 
 

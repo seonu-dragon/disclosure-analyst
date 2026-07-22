@@ -84,7 +84,9 @@
 | `financials.py` | 재무 실적 — 매출·영업이익·순이익 3개년 추이 + 마진·YoY·흑↔적 전환 | `fnlttSinglAcnt`(earnings_gap 재사용) |
 | `mna.py` | M&A·구조조정 — 타법인 주식/영업 양수도 결정, 총자산 대비 규모·해외·무상양수도 | DS005 `otcprStkInvscr*`·`bsn*Decsn` |
 | `stock_option.py` | 스톡옵션 부여 — 행사가격·행사기간·부여방법(신주교부=희석) | 거래소 원문 규칙 파싱 |
+| `employment.py` | 직원 고용현황 — 직원수 YoY(급감=구조조정)·계약직 비중·1인 급여 | `empSttus`(미사용 API) |
 | `attachments.py` | S6 첨부 인식 — 외부 첨부(외부평가보고서 등) 정직한 한계 안내 | 본문 감지(의존성 0) |
+| `impact.py` | ② 임팩트 리포트(비주가) — 유사 조건 비교군 + 회사 과거 동일 이벤트 이력 | 인덱스(주가 불필요) |
 
 > 공급계약은 기획서 §5 레이어1이 약속했으나 미구현이던 자리다. 재무 조회는
 > "실적 **추정**은 범위 밖" 경계 안에서 **확정 공시 조회**만 한다(예측 표현은 라우터가 거절).
@@ -96,7 +98,7 @@
 
 | 파일 | 역할 | 결과 |
 |---|---|---|
-| `eval/harness.py` + `queries.json` | 질의 하네스 | **34문항 전건 통과** (결정적 렌더러 · 회귀 계측기) |
+| `eval/harness.py` + `queries.json` | 질의 하네스 | **36문항 전건 통과** (결정적 렌더러 · 회귀 계측기) |
 | `eval/goldset.json` + `score_extraction.py` | 경로 B 정확도 | 골드 9건 · 정정 100% |
 | `eval/audit_schema.py` | 스키마 유령 필드 감사 | **유령 0** (10 API) |
 | `eval/test_chain.py` | 이벤트 체인 회귀 | 4/4 |
@@ -106,7 +108,7 @@
 | `eval/test_api_mapping.py` | 제목→API 매핑 의미 검증 | 4/4 |
 | `eval/test_event_study.py` | 이벤트 스터디 계산 검증 | 6/6 |
 | `eval/test_server.py` | 서버 견고성 | 8/8 |
-| `eval/test_new_features.py` | 공급계약·재무·M&A·스톡옵션·S6·타임라인·테마M&A·브리핑 회귀 | 56/56 |
+| `eval/test_new_features.py` | 공급계약·재무·M&A·스톡옵션·S6·타임라인·테마M&A·브리핑·고용·임팩트 회귀 | 68/68 |
 
 **미구현**: 레이어2 주가 소스 연결. **임시**: 생성 모델이 Gemini (제출 전 HCX 필수).
 
