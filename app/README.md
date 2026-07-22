@@ -67,11 +67,24 @@
 | `dividends.py` | #11·13 배당·증자감자 현황 |
 | `peer_compare.py` | #12 동종 재무 비교 |
 
+### 추가 기능 (2026.07.22 — 기능 갭 재조사로 발굴)
+
+종전에 **의도 미분류로 원시 공시 목록만 덤프**하던 세 질의 유형을 구조화했다.
+
+| 파일 | 기능 | 소스 |
+|---|---|---|
+| `supply_contract.py` | 공급계약(수주) — 계약금액·최근 매출 대비·계약상대·기간·공시유보 | 거래소 원문 규칙 파싱(경로 A) |
+| `financials.py` | 재무 실적 — 매출·영업이익·순이익 3개년 추이 + 마진·YoY·흑↔적 전환 | `fnlttSinglAcnt`(earnings_gap 재사용) |
+| `mna.py` | M&A·구조조정 — 타법인 주식/영업 양수도 결정, 총자산 대비 규모·해외·무상양수도 | DS005 `otcprStkInvscr*`·`bsn*Decsn` |
+
+> 공급계약은 기획서 §5 레이어1이 약속했으나 미구현이던 자리다. 재무 조회는
+> "실적 **추정**은 범위 밖" 경계 안에서 **확정 공시 조회**만 한다(예측 표현은 라우터가 거절).
+
 ### 검증
 
 | 파일 | 역할 | 결과 |
 |---|---|---|
-| `eval/harness.py` + `queries.json` | 질의 하네스 | **27문항 전건 통과** (결정적 렌더러 · 회귀 계측기) |
+| `eval/harness.py` + `queries.json` | 질의 하네스 | **30문항 전건 통과** (결정적 렌더러 · 회귀 계측기) |
 | `eval/goldset.json` + `score_extraction.py` | 경로 B 정확도 | 골드 9건 · 정정 100% |
 | `eval/audit_schema.py` | 스키마 유령 필드 감사 | **유령 0** (10 API) |
 | `eval/test_chain.py` | 이벤트 체인 회귀 | 4/4 |
@@ -81,6 +94,7 @@
 | `eval/test_api_mapping.py` | 제목→API 매핑 의미 검증 | 4/4 |
 | `eval/test_event_study.py` | 이벤트 스터디 계산 검증 | 6/6 |
 | `eval/test_server.py` | 서버 견고성 | 8/8 |
+| `eval/test_new_features.py` | 공급계약·재무·M&A 회귀 | 24/24 |
 
 **미구현**: 레이어2 주가 소스 연결. **임시**: 생성 모델이 Gemini (제출 전 HCX 필수).
 

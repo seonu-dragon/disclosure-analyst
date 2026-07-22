@@ -419,6 +419,9 @@ EXTENSION_MODULES = {
     Intent.RISK: ("distress", "리스크 이벤트"),
     Intent.OFFERING: ("offerings", "증권신고서"),
     Intent.DIVIDEND: ("dividends", "배당·자본변동"),
+    Intent.SUPPLY_CONTRACT: ("supply_contract", "공급계약(수주)"),
+    Intent.FINANCIALS: ("financials", "재무 실적"),
+    Intent.MNA: ("mna", "M&A·구조조정"),
 }
 
 
