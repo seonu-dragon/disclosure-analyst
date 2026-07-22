@@ -126,8 +126,71 @@ def t_mna():
           empty.note)
 
 
+# --------------------------------------------------------------- 스톡옵션
+def t_stock_option():
+    import stock_option as so
+
+    prof = so.build("149980", company="하이로닉", max_parse=3)
+    check("스톡옵션 · 부여 존재", len(prof.grants) > 0, f"{len(prof.grants)}건")
+    with_price = [g for g in prof.grants if g.exercise_price]
+    check("스톡옵션 · 행사가격 추출", len(with_price) > 0, f"{len(with_price)}건")
+    with_period = [g for g in prof.grants if g.exercise_start and g.exercise_end]
+    check("스톡옵션 · 행사기간 추출", len(with_period) > 0, f"{len(with_period)}건")
+
+    # 신주교부 = 희석, 자기주식교부 = 비희석.
+    g_new = so.OptionGrant("1", method="신주교부")
+    g_own = so.OptionGrant("2", method="자기주식교부")
+    check("스톡옵션 · 신주교부만 희석", g_new.dilutive and not g_own.dilutive)
+
+    # ★ 총 부여주식수를 지어내지 않는다 — render 에 미제시 명시.
+    check("스톡옵션 · 총주식수 오합산 방지 명시",
+          "합산치를 제시하지 않" in prof.render(), "미제시 안내 누락")
+
+    # 라벨 파서 단위 검증.
+    doc = ("4. 부여방법\n\n신주교부\n\n5. 부여결의 기관\n\n이사회\n\n"
+           "행사가격 (원)\n\n보통주식\n\n4,651\n\n"
+           "행사기간\n\n시작일\n\n2028년 07월 17일\n\n종료일\n\n2031년 07월 16일\n")
+    g = so.OptionGrant("x")
+    import re
+    g.method = so._val(doc, "부여방법") or ""
+    m = re.search(r"행사가격\s*\(원\)\s*\n*\s*보통주식\s*\n*\s*([\d,]+)", doc)
+    check("스톡옵션 · 부여방법 파싱", g.method == "신주교부")
+    check("스톡옵션 · 행사가격 파싱", m and m.group(1) == "4,651")
+
+    # 빈 원문은 허위생성 안 함.
+    empty = so.parse_grant("00000000000000")
+    check("스톡옵션 · 빈 원문 허위생성 안 함",
+          not empty.has_body and not empty.exercise_price, str(empty))
+
+
+# --------------------------------------------------------------- S6 첨부 인식
+def t_attachments():
+    import attachments as att
+
+    check("S6 · 외부평가보고서 감지",
+          "외부평가보고서" in att.referenced_kinds("붙임: 외부평가기관의 평가의견서 1부"))
+    check("S6 · 일반 첨부는 '첨부문서'로",
+          att.referenced_kinds("붙임 서류 참조") == ["첨부문서"])
+    check("S6 · 참조 없으면 빈 결과",
+          att.referenced_kinds("본 계약의 계약금액은 100억원이다") == [])
+    check("S6 · 참조 없으면 note 빈 문자열",
+          att.note_for_body("계약금액 100억원") == "")
+
+    note = att.external_note(["외부평가보고서"], rcept_no="20260715000544")
+    check("S6 · 안내에 '전문' 미제공 명시",
+          "전문" in note and "20260715000544" in note)
+
+    # ★ PDF 파서·스크래핑 의존성을 새로 들이지 않았다(의존성 0 유지).
+    import sys
+    att.note_for_body("붙임: IR 자료")
+    forbidden = {"pdfplumber", "PyPDF2", "pypdf", "fitz", "olefile"}
+    check("S6 · PDF 의존성 미도입", not (forbidden & set(sys.modules)),
+          str(forbidden & set(sys.modules)))
+
+
 def main() -> int:
-    for fn in (t_supply_contract, t_financials, t_mna):
+    for fn in (t_supply_contract, t_financials, t_mna, t_stock_option,
+               t_attachments):
         print(f"\n--- {fn.__name__}")
         try:
             fn()

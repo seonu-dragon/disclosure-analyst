@@ -160,6 +160,18 @@ class MnaProfile:
         out: list[str] = []
         if not self.events:
             return out
+        # S6 — 외부평가가 수반된 거래는 평가보고서 전문이 외부 첨부(PDF)에 있다.
+        #      평가기관·의견 요약은 공시 본문/JSON 에 있으므로 그만큼은 답하고,
+        #      전문은 읽을 수 없음을 정직하게 밝힌다(PDF 파서·스크래핑 없이).
+        evaluated = [e for e in self.events
+                     if e.fields.get("extEval", "").startswith("예")]
+        if evaluated:
+            import attachments
+            orgs = sorted({e.fields.get("extEvalBy", "") for e in evaluated
+                           if e.fields.get("extEvalBy")})
+            org_s = f"평가기관 {', '.join(orgs)} · " if orgs else ""
+            out.append(f"외부평가 수반 거래 {len(evaluated)}건 — {org_s}"
+                       + attachments.external_note(["외부평가보고서"]))
         ins = [e for e in self.events if e.direction == "in"]
         outs = [e for e in self.events if e.direction == "out"]
         by_kind: dict[str, int] = {}
