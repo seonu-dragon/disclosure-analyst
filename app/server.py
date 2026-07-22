@@ -23,41 +23,85 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-# 응답 예산. 초과하면 부분 결과라도 돌려준다.
+import config
+
+# 응답 예산. 초과하면 경고를 붙인다(부드러운 한계).
 SOFT_TIMEOUT_MS = 8_000
+# **하드 예산.** 이 시간을 넘기면 워커가 아직 돌더라도 정직한 시간초과 응답을 즉시 돌려준다.
+# 평가 서버가 한 질의에서 무한 대기하면 그 문항만이 아니라 서버 전체가 막힌다 — 병리적
+# hang(외부 소스 무응답 등)을 여기서 끊는다. 규격(질의당 제한)은 08.06 확정이라 넉넉히
+# 두고 env 로 조정 가능하게 한다.
+try:
+    HARD_TIMEOUT_MS = int(config.get("HARD_TIMEOUT_MS") or 25_000)
+except (TypeError, ValueError):
+    HARD_TIMEOUT_MS = 25_000
 
 _STARTED = time.time()
-_STATS = {"requests": 0, "errors": 0, "fallbacks": 0, "total_ms": 0}
+_STATS = {"requests": 0, "errors": 0, "fallbacks": 0, "timeouts": 0, "total_ms": 0}
+
+
+def _error_answer(exc: Exception) -> dict:
+    return {
+        "answer": "질의를 처리하는 중 오류가 발생했습니다. "
+                  "질문을 조금 더 구체적으로 다시 말씀해 주세요.",
+        "citations": [], "sources": [],
+        "backend": "error", "refused": False,
+        "clarifying": False, "noRecords": False,
+        "error": f"{type(exc).__name__}",
+    }
+
+
+def _timeout_answer() -> dict:
+    return {
+        "answer": "요청 처리가 응답 예산 시간을 초과했습니다. 회사·기간·공시 유형을 "
+                  "더 좁혀 다시 질문해 주시면 제때 답변드릴 수 있습니다.",
+        "citations": [], "sources": [],
+        "backend": "timeout", "refused": False,
+        "clarifying": False, "noRecords": False, "timedOut": True,
+    }
 
 
 def answer_query(query: str, *, use_llm: bool = False) -> dict:
-    """질의 → 응답 dict. HTTP 와 무관하게 테스트 가능하도록 분리한다."""
-    import render
+    """질의 → 응답 dict. HTTP 와 무관하게 테스트 가능하도록 분리한다.
 
+    처리를 **데몬 워커 스레드**에서 돌리고 하드 예산까지만 기다린다. 초과하면 워커가
+    계속 돌더라도(결과는 버린다) 정직한 시간초과 응답을 돌려준다 — 서버가 한 질의에
+    무한히 붙잡히지 않게 하는 것이 예선 점수의 전제다. Python 스레드는 강제 종료할 수
+    없으므로 워커는 daemon 으로 두어 프로세스 종료를 막지 않게 한다.
+    """
     started = time.monotonic()
-    try:
-        out = render.answer(query)
-    except Exception as exc:
-        # 크래시 대신 정직한 실패. 스택은 로그로만 남긴다.
-        traceback.print_exc()
+    box: dict = {}
+
+    def _work() -> None:
+        import render
+        try:
+            box["out"] = render.answer(query)
+        except Exception as exc:          # 크래시 대신 정직한 실패. 스택은 로그로만.
+            traceback.print_exc()
+            box["error"] = exc
+
+    worker = threading.Thread(target=_work, name="answer", daemon=True)
+    worker.start()
+    worker.join(HARD_TIMEOUT_MS / 1000)
+
+    if worker.is_alive():                 # 하드 예산 초과 — 워커는 버린다
+        _STATS["timeouts"] += 1
+        out = _timeout_answer()
+    elif "error" in box:
         _STATS["errors"] += 1
-        out = {
-            "answer": "질의를 처리하는 중 오류가 발생했습니다. "
-                      "질문을 조금 더 구체적으로 다시 말씀해 주세요.",
-            "citations": [], "sources": [],
-            "backend": "error", "refused": False,
-            "clarifying": False, "noRecords": False,
-            "error": f"{type(exc).__name__}",
-        }
+        out = _error_answer(box["error"])
+    else:
+        out = box.get("out") or _error_answer(RuntimeError("no result"))
 
     elapsed = int((time.monotonic() - started) * 1000)
     out["latencyMs"] = elapsed
-    if elapsed > SOFT_TIMEOUT_MS:
+    if not out.get("timedOut") and elapsed > SOFT_TIMEOUT_MS:
         out.setdefault("warnings", []).append(
             f"응답이 예산({SOFT_TIMEOUT_MS}ms)을 초과했습니다({elapsed}ms).")
     _STATS["requests"] += 1

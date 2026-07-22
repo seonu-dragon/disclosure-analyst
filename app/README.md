@@ -107,7 +107,7 @@
 | `eval/test_retrieval.py` | 근거 수집 회귀 | 4/4 |
 | `eval/test_api_mapping.py` | 제목→API 매핑 의미 검증 | 4/4 |
 | `eval/test_event_study.py` | 이벤트 스터디 계산 검증 | 6/6 |
-| `eval/test_server.py` | 서버 견고성 | 8/8 |
+| `eval/test_server.py` | 서버 견고성(+하드 타임아웃) | 9/9 |
 | `eval/test_new_features.py` | 공급계약·재무·M&A·스톡옵션·S6·타임라인·테마M&A·브리핑·고용·임팩트 회귀 | 68/68 |
 
 **미구현**: 레이어2 주가 소스 연결. **임시**: 생성 모델이 Gemini (제출 전 HCX 필수).

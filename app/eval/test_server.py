@@ -114,8 +114,21 @@ def main() -> int:
         t.join(timeout=60)
     check("동시 요청 6건 모두 200", results and all(c == 200 for c in results), f"{results}")
 
+    # 9) 하드 타임아웃 가드 — 예산을 초과하면 200 으로 정직한 시간초과 응답을 돌려준다
+    #    (서버가 무한 대기하지 않는다). 예산을 아주 짧게 강제해 발동시킨다.
+    saved = srv.HARD_TIMEOUT_MS
+    srv.HARD_TIMEOUT_MS = 1
+    try:
+        code, data = _post("/query", json.dumps(
+            {"query": "삼성전자 최근 자기주식 취득 공시 보여줘"}).encode("utf-8"))
+        check("하드 타임아웃 시 200 + timedOut",
+              code == 200 and data.get("timedOut") is True
+              and data.get("backend") == "timeout", f"code={code} {data.get('backend')}")
+    finally:
+        srv.HARD_TIMEOUT_MS = saved
+
     httpd.shutdown()
-    print(f"\n{8 - failures}/8 통과")
+    print(f"\n{9 - failures}/9 통과")
     return 1 if failures else 0
 
 
