@@ -7,7 +7,7 @@
 ## 실행
 
 ```
-py -X utf8 server.py --host 0.0.0.0 --port 8080
+py -X utf8 server.py --host 0.0.0.0 --port 8765   # 포트는 08.06 규격 확정 시 조정
 ```
 
 의존성 없음(표준 라이브러리 `http.server`). CORS 허용. 워밍업 후 서비스 시작.

@@ -425,7 +425,7 @@ def _refresh_index_async() -> None:
     threading.Thread(target=_run, name="index-refresh", daemon=True).start()
 
 
-def serve(host: str = "0.0.0.0", port: int = 8080) -> None:
+def serve(host: str = "0.0.0.0", port: int = 8765) -> None:
     _refresh_index_async()
     # 워밍업 — 첫 질의가 색인·매핑 로딩으로 느려지면 그 문항이 손해다.
     try:
@@ -452,7 +452,8 @@ if __name__ == "__main__":
     # 기본값을 serve()·API.md 와 일치시킨다(평가 서버는 외부에서 접근돼야 한다).
     # 로컬 전용으로 띄우려면 --host 127.0.0.1 을 명시할 것.
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--port", type=int, default=8080)
+    # 8080 은 이 개발 PC 에서 시스템 앱(ApplicationWebServer)이 점유 — 기본값을 비켜 둔다.
+    ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--selftest", action="store_true", help="서버 없이 질의 처리만 점검")
     args = ap.parse_args()
 

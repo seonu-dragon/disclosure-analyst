@@ -632,3 +632,14 @@ Binance's radius hierarchy is tighter than typical marketing systems — most su
 - Form validation states beyond `{component.text-input-on-light}` defaults are not extracted — error / success input variants would need a sign-up or order-confirmation flow to confirm.
 - The trading dashboard surfaces (Spot / Futures / Margin) were not in the analyzed URL set; their order book, candlestick chart configuration, and position-management cards are not documented here.
 - The light/dark theme toggle behavior (whether transactional pages can be forced dark by user preference) is product behavior, not extracted from the marketing surfaces.
+
+---
+
+## 적용 노트 (2026-07-23)
+
+이 문서는 **구조·밀도·플랫 컬러블록 원칙의 참고자료**로만 쓴다. 출품작 `app/ui.html` 은
+바이낸스의 상표 자산을 쓰지 않는다:
+
+- 액센트: Binance Yellow `#FCD535` → **오렌지 `#F58220`** (active `#D96C12`, on-accent `#1D1204`)
+- 서체: BinanceNova/BinancePlex(라이선스 폰트) → Pretendard / IBM Plex Mono 폴백 스택
+- 나머지(근흑 캔버스 `#0B0E11`, hairline, 트레이딩 그린/레드 방향색)는 일반 관행 색으로 유지

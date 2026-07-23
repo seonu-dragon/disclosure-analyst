@@ -7,13 +7,15 @@
 <title>Disclosure Analyst</title>
 <style>
   /* ============================================================ 디자인 토큰
-     Binance 디자인 시스템(DESIGN-binance.md) 적용:
-       · 단일 액센트 = Binance Yellow #FCD535, on-yellow 텍스트 #181A20
+     구조·밀도는 DESIGN-binance.md(플랫 컬러블록·근흑 캔버스·단일 액센트)를 따르되,
+     상표 자산(옐로우·전용 폰트)은 자체 팔레트로 대체:
+       · 단일 액센트 = 미래에셋 계열 오렌지 #F58220 (상표색·라이선스 자산 배제),
+         on-accent 텍스트 #1d1204
        · near-black 캔버스 + 플랫 컬러블록(그림자·글래스·그라디언트 배제)
        · 트레이딩 그린/레드는 방향 신호 전용, 링크는 옐로우 text-link
      ============================================================ */
   :root{
-    --yellow:#fcd535; --yellow-active:#f0b90b; --yellow-disabled:#3a3a1f; --on-yellow:#181a20;
+    --yellow:#f58220; --yellow-active:#d96c12; --yellow-disabled:#3a2a1a; --on-yellow:#1d1204;
     --up:#0ecb81; --down:#f6465d; --info:#3b82f6;
     --r-sm:4px; --r-md:6px; --r-lg:8px; --r-xl:12px; --r-pill:9999px;
     /* 라이선스 폰트(BinanceNova/BinancePlex)는 배포판에서 제외 — 어차피 미설치 환경에선
@@ -28,10 +30,10 @@
     --canvas:#ffffff; --card:#ffffff; --elevated:#fafafa; --soft:#fafafa; --strong:#f5f5f5;
     --hairline:#eaecef; --hairline-strong:#cdd1d6;
     --ink:#181a20; --body:#181a20; --muted:#707a8a; --muted-strong:#5b6470;
-    --link:#9a6b00; --link-hover:#7a5400;
+    --link:#b45309; --link-hover:#8a3e06;
     --focus:rgba(59,130,246,.45);
     --user-bubble:#f5f5f5; --user-ink:#181a20;
-    --dot-degraded:#c99400;
+    --dot-degraded:#c97a00;
     --faint:#9aa4b2; --sunken:#f0f2f5;
   }
   /* 다크(마케팅/프로덕트 기본) */
@@ -40,10 +42,10 @@
       --canvas:#0b0e11; --card:#1e2329; --elevated:#2b3139; --soft:#1e2329; --strong:#2b3139;
       --hairline:#2b3139; --hairline-strong:#3a424d;
       --ink:#ffffff; --body:#eaecef; --muted:#707a8a; --muted-strong:#929aa5;
-      --link:#fcd535; --link-hover:#f0b90b;
+      --link:#f58220; --link-hover:#f59e4b;
       --focus:rgba(59,130,246,.5);
       --user-bubble:#2b3139; --user-ink:#eaecef;
-      --dot-degraded:#f0b90b;
+      --dot-degraded:#f0a30b;
       --faint:#5e6673; --sunken:#161a1e;
     }
   }
@@ -51,15 +53,15 @@
     --canvas:#0b0e11; --card:#1e2329; --elevated:#2b3139; --soft:#1e2329; --strong:#2b3139;
     --hairline:#2b3139; --hairline-strong:#3a424d;
     --ink:#ffffff; --body:#eaecef; --muted:#707a8a; --muted-strong:#929aa5;
-    --link:#fcd535; --link-hover:#f0b90b;
+    --link:#f58220; --link-hover:#f59e4b;
     --focus:rgba(59,130,246,.5);
     --user-bubble:#2b3139; --user-ink:#eaecef;
-    --dot-degraded:#f0b90b;
+    --dot-degraded:#f0a30b;
     --faint:#5e6673; --sunken:#161a1e;
   }
 
   *{box-sizing:border-box}
-  ::selection{background:rgba(252,213,53,.28)}
+  ::selection{background:rgba(245,130,32,.25)}
   html,body{height:100%}
   body{
     margin:0; background:var(--canvas); color:var(--body);
@@ -505,7 +507,7 @@ const log=$("#log"), qEl=$("#q"), sendBtn=$("#send");
 
 /* ---- API base */
 const DEFAULT_API = (location.protocol==="file:" || !location.port)
-  ? "http://127.0.0.1:8080" : location.origin;
+  ? "http://127.0.0.1:8765" : location.origin;
 const apiInput=$("#api");
 apiInput.value = localStorage.getItem("da_api") || DEFAULT_API;
 apiInput.onchange = ()=>localStorage.setItem("da_api", apiInput.value.trim());
