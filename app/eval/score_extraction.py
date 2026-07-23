@@ -84,7 +84,9 @@ def _norm(v):
     try:
         return float(t)
     except ValueError:
-        return s.replace(" ", "")
+        # 문자열 폴백도 쉼표 제거본(t)을 쓴다 — s 를 쓰면 "7,311,941" 과 "7311941" 이
+        # 다른 값으로 비교된다(긴 합성 문자열에서 실제로 오답 2건을 만들었다).
+        return t.replace(" ", "")
 
 
 def compare_field(label: str, gold, got) -> tuple[str, str]:

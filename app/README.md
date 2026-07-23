@@ -99,7 +99,7 @@
 | 파일 | 역할 | 결과 |
 |---|---|---|
 | `eval/harness.py` + `queries.json` | 질의 하네스 | **36문항 전건 통과** (결정적 렌더러 · 회귀 계측기) |
-| `eval/goldset.json` + `score_extraction.py` | 경로 B 정확도 | 골드 **16건**(옵션 10·정정 6) · 채점 90필드 · 정정 100% |
+| `eval/goldset.json` + `score_extraction.py` | 경로 B 정확도 | 골드 **68건**(옵션 48·정정 20) · 채점 ~349필드 · 정정 89.2%(환각 0) |
 | `eval/audit_schema.py` | 스키마 유령 필드 감사 | **유령 0** (10 API) |
 | `eval/test_chain.py` | 이벤트 체인 회귀 | 4/4 |
 | `eval/test_options_evidence.py` | 옵션 1단 회귀 | 4/4 |
