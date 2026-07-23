@@ -304,6 +304,8 @@ class BusinessHit:
     snippets: list[str] = field(default_factory=list)
     score: float = 0.0
     induty: str = ""
+    relation: str = ""            # production | supply | mention ('생산' 질의일 때만 채움)
+    relation_quote: str = ""      # 판별 근거 문장 — 분류는 반드시 근거와 함께 나간다
 
     @property
     def industry(self) -> str:
@@ -317,11 +319,17 @@ class BusinessHit:
         head = f"{self.company}({self.ticker})  적합도 {self.score:.2f}"
         if self.industry:
             head += f"  · {self.industry}"
+        if self.relation:
+            head += f"  · {RELATION_LABELS.get(self.relation, self.relation)}"
         if self.matched_terms:
             head += f"  [{', '.join(self.matched_terms)}]"
         out = [head]
-        for s in self.snippets[:2]:
+        quotes = ([self.relation_quote] if self.relation == "production"
+                  and self.relation_quote else [])
+        for s in quotes + [x for x in self.snippets if x not in quotes]:
             out.append(f"      …{s}…")
+            if len(out) > 3:
+                break
         out.append(f"      {self.url}")
         return "\n".join(out)
 
@@ -499,6 +507,98 @@ def search(query: str, *, limit: int = 20, conn: sqlite3.Connection | None = Non
     return hits[:limit]
 
 
+# ---------------------------------------------------------------- 관계 판별(생산 주체)
+#
+# "D램을 **생산하는** 회사" 질의에서 키워드 검색은 장비·소재·검사 회사까지 전부
+# 돌려준다 — 그들의 사업보고서에도 D램이 등장하기 때문이다(임베딩 검색으로도 같은
+# 문제가 난다: 의미상으로도 가깝다). 필요한 것은 검색이 아니라 **관계 판별**이다.
+# 경로 B 와 같은 2단 구조: ① 규칙(결정적, 아래) ② LLM 정밀 판별(HCX 전환 후).
+# 자유서술 판별이라 완벽할 수 없으므로 분류는 반드시 근거 문장과 함께 내보낸다.
+
+RELATION_LABELS = {"production": "생산 서술", "supply": "공급망 서술", "mention": "언급만"}
+
+_PROD_VERBS = r"(?:생산|제조|양산)"
+# 검색어 뒤 짧은 거리에 생산 동사 — "D램(, NAND 등의 제품)을 생산·판매" 를 잡는다.
+_PROD_AFTER_GAP = 32
+# 검색어~동사 사이에 이런 말이 끼면 주어가 이 회사가 아니다(비교·제3자 서술).
+# 실측 오탐: "메모리반도체에 비해 다품종 소량생산"(두산테스나), "NAND의 단수 증가로
+# 메모리 업체의 제조 비용"(오로스), "산업이 … DRAM … 대량 생산하는 것과 달리"(파두).
+_GAP_VETO = ("업체", "기업", "회사", "고객", "비해", "달리", "대비", "산업")
+# 동사 바로 뒤가 이런 말이면 생산 '행위'가 아니라 통계·공정·제3자 서술이다.
+# 실측 오탐: "생산 증가율"(네오셈), "생산하는 과정에서의 소재"(원익머트리얼즈),
+# "제조 및 패키징 공정"(유니테스트), "양산검증"(미래컴퍼니), "생산을 본격화"(와이씨).
+_TAIL_VETO_START = ("성", "량", "율", "액", "능력", "라인", "시설", "현장", "국")
+_TAIL_VETO_IN = ("업체", "기업", "회사", "고객", "공정", "과정", "증가", "감소",
+                 "규모", "전망", "비용", "검증", "것과", "달리", "본격화")
+# 고객·전방 문맥 배제: "고객사의 D램 생산라인 증설" 의 주어는 이 회사가 아니다.
+_CUSTOMER_BEFORE = re.compile(r"(?:고객|수요처|전방|납품처|매출처)[^.\n]{0,28}$")
+_SUBJECT = re.compile(r"(?:당사|연결회사|동사|저희\s*회사|회사는)")
+_SUPPLY_HINTS = ("장비", "검사", "테스트", "계측", "소재", "재료", "부품", "케미컬",
+                 "약품", "가스", "전구체", "타깃", "슬러리", "포토레지스트", "세정",
+                 "증착", "식각", "노광", "패키징", "후공정", "핸들러", "프로버",
+                 "소켓", "본더", "지그", "유통", "상사")
+
+
+def _sentence(text: str, pos: int, cap: int = 150) -> str:
+    """pos 를 포함한 문장 하나(경계는 마침표·개행, 길면 자른다)."""
+    s = max(text.rfind(".", 0, pos), text.rfind("\n", 0, pos)) + 1
+    e_dot, e_nl = text.find(".", pos), text.find("\n", pos)
+    e = min(x for x in (e_dot, e_nl, len(text)) if x != -1) + 1
+    return text[s:e].strip()[:cap]
+
+
+def relation_for(text: str, terms) -> tuple[str, str]:
+    """(production|supply|mention, 근거 문장). 규칙 1단 — LLM 없이 결정적."""
+    supply_ev = ""
+    for t in terms:
+        # 팹리스 포함 ①: "주력/주요 제품 … D램"
+        m = re.search(r"(?:주력|주요)\s*제품[^.\n]{0,20}" + re.escape(t), text)
+        if m:
+            return "production", _sentence(text, m.start())
+        for m in re.finditer(re.escape(t), text):
+            s, e = m.start(), m.end()
+            after = text[e:e + _PROD_AFTER_GAP + 14]
+            pm = re.search(r"^[^.\n]{0,%d}?%s" % (_PROD_AFTER_GAP, _PROD_VERBS), after)
+            if pm:
+                gap = after[:pm.start() if pm.start() else 0] or after[:pm.end() - 2]
+                tail = after[pm.end():pm.end() + 10]
+                ok = (not any(w in gap for w in _GAP_VETO)
+                      and not tail.startswith(_TAIL_VETO_START)
+                      and not any(w in tail for w in _TAIL_VETO_IN)
+                      and not _CUSTOMER_BEFORE.search(text[max(0, s - 44):s]))
+                if ok:
+                    return "production", _sentence(text, s)
+            # 팹리스 포함 ②: 주어(당사·연결회사)가 있는 문장에서 검색어를
+            # 개발/설계하고 판매·공급·양산한다는 서술 — 위탁생산(팹리스)을 잡는다.
+            sent = _sentence(text, s, cap=400)
+            if (_SUBJECT.search(sent) and re.search(r"개발|설계", sent)
+                    and re.search(r"판매|공급|양산|제품화", sent)
+                    and not any(w in sent for w in ("장비", "검사", "계측", "공정용"))):
+                return "production", sent[:150]
+            if not supply_ev:
+                win = text[max(0, s - 60):e + 60]
+                if any(w in win for w in _SUPPLY_HINTS):
+                    supply_ev = _sentence(text, s)
+    return ("supply", supply_ev) if supply_ev else ("mention", "")
+
+
+def is_production_query(query: str) -> bool:
+    return any(w in str(query or "") for w in ("생산", "제조", "만드는", "만들"))
+
+
+def classify_hits(hits: list[BusinessHit], terms: list[str],
+                  conn: sqlite3.Connection | None = None) -> None:
+    """검색 적중마다 관계를 판별해 hit 에 기록한다(원문 전문 기준)."""
+    if not hits:
+        return
+    conn = conn or connect()
+    q = ("SELECT ticker, overview FROM business WHERE ticker IN (%s)"
+         % ",".join("?" * len(hits)))
+    texts = {r["ticker"]: r["overview"] for r in conn.execute(q, [h.ticker for h in hits])}
+    for h in hits:
+        h.relation, h.relation_quote = relation_for(texts.get(h.ticker, ""), terms)
+
+
 def render(query: str, hits: list[BusinessHit], *, total_indexed: int = 0,
            industry: str | None = None, excluded: int = 0,
            detail_top: int = 15) -> str:
@@ -523,21 +623,42 @@ def render(query: str, hits: list[BusinessHit], *, total_indexed: int = 0,
         lines.append("  일치하는 회사를 찾지 못했습니다. "
                      "다른 표현으로 다시 시도해 보세요(예: 제품명·기술명).")
         return "\n".join(lines)
+    relation_mode = any(h.relation for h in hits)
+    if relation_mode:
+        n = {k: sum(1 for h in hits if h.relation == k) for k in RELATION_LABELS}
+        lines.append(f"  생산 주체로 서술된 회사 {n['production']}개사 · "
+                     f"장비·소재 등 공급망 {n['supply']}개사 · 언급만 {n['mention']}개사")
+        lines.append("  ※ 사업보고서 서술 기준 자동 분류입니다 — 각 회사의 근거 문장으로 "
+                     "확인해 주세요.")
     lines.append("")
     for h in hits[:detail_top]:
         lines.append("  " + h.line())
     rest = hits[detail_top:]
-    if rest:
-        lines.append("")
-        lines.append(f"  [그 외 {len(rest)}개사 — 언급 빈도순, 전수]")
-        row: list[str] = []
-        for h in rest:
+
+    def _chip_rows(group: list[BusinessHit]) -> list[str]:
+        out, row = [], []
+        for h in group:
             row.append(f"{h.company}({h.ticker})")
             if len(row) == 5:
-                lines.append("    " + " · ".join(row))
+                out.append("    " + " · ".join(row))
                 row = []
         if row:
-            lines.append("    " + " · ".join(row))
+            out.append("    " + " · ".join(row))
+        return out
+
+    if rest:
+        if relation_mode:
+            for key in ("production", "supply", "mention"):
+                group = [h for h in rest if h.relation == key]
+                if not group:
+                    continue
+                lines.append("")
+                lines.append(f"  [그 외 · {RELATION_LABELS[key]} {len(group)}개사]")
+                lines.extend(_chip_rows(group))
+        else:
+            lines.append("")
+            lines.append(f"  [그 외 {len(rest)}개사 — 언급 빈도순, 전수]")
+            lines.extend(_chip_rows(rest))
     # 업종 분포 — 테마가 어느 산업에 몰려 있는지가 그 자체로 정보다.
     dist: dict[str, int] = {}
     for h in hits:

@@ -179,6 +179,27 @@ def main() -> int:
     check("교차: 응답 + 인용", "관련" in o2["answer"] and len(o2["citations"]) >= 3,
           f"인용 {len(o2['citations'])}건")
 
+    # --- 관계 판별(생산 주체) — "생산하는 회사" 질의에서 장비·소재사가 생산 주체로
+    #     섞이지 않게 하는 규칙 1단. 실측 오탐 사례를 합성문으로 고정한다.
+    rel_cases = [
+        ("당사는 DRAM, NAND Flash 등의 제품을 생산 · 판매하고 있습니다.", "production"),
+        ("당사의 주력 제품은 D램 모듈이며 서버 시장에 공급합니다.", "production"),
+        ("연결회사는 메모리 개발에 집중하여 디램(DRAM)을 순차적으로 개발 및 판매하였습니다.",
+         "production"),                                    # 팹리스(제주반도체형)
+        ("고객사의 D램 생산라인 증설에 따라 당사 장비 수주가 증가하였습니다.", "supply"),
+        ("(DRAM, NAND)를 생산하는 과정에서의 소재로 사용되고 있습니다.", "supply"),
+        ("D램 생산업체들의 투자 확대가 당사 실적에 긍정적입니다.", "mention"),
+        ("DRAM 및 NAND 모두 수요 증가율과 생산 증가율이 유사하게 움직이며", "mention"),
+        ("메모리 반도체 산업이 DRAM 제품을 대량 생산하는 것과 달리", "mention"),
+        ("시스템반도체는 메모리반도체에 비해 다품종 소량생산이며", "mention"),
+    ]
+    terms = ["D램", "DRAM", "디램", "메모리반도체"]
+    for text, want in rel_cases:
+        got, _ = bi.relation_for(text, terms)
+        check(f"관계판별: {want} — {text[:22]}", got == want, f"got={got}")
+    check("관계판별: 생산 질의 감지", bi.is_production_query("D램을 생산하는 회사들")
+          and not bi.is_production_query("D램 관련 회사"), "")
+
     total = passed + len(failures)
     print(f"\n{passed}/{total} 통과")
     for f in failures:

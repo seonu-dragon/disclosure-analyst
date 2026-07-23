@@ -573,6 +573,12 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
         excluded = 0
         if industry:
             excluded = max(len(business_index.search(term, limit=500)) - len(hits), 0)
+        # '생산/제조' 질의는 관계 판별을 얹는다 — 장비·소재사가 생산 주체처럼 섞이지
+        # 않게 분류·재정렬한다(생산 서술 → 공급망 → 언급).
+        if hits and business_index.is_production_query(route.query):
+            business_index.classify_hits(hits, business_index.expand_terms(term))
+            rank = {"production": 0, "supply": 1, "mention": 2}
+            hits.sort(key=lambda h: (rank.get(h.relation, 2), -h.score))
         if not hits:
             ev.reason = (f"'{term}' 로 사업 개요를 검색했으나 일치하는 회사가 "
                          f"없습니다. (수록 법인 {cov['수록 법인']:,}개 기준) "
