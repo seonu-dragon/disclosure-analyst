@@ -453,6 +453,12 @@
     </div>
   </div>
   <div class="grow"></div>
+  <button class="hbtn iconbtn" id="home" aria-label="처음 화면으로" title="처음 화면으로 (대화 초기화)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/>
+    </svg>
+  </button>
   <button class="hbtn health" id="health" aria-label="서버 상태 새로고침" title="클릭하여 새로고침">
     <span class="dot" id="hdot"></span>
     <span class="lbl" id="htext">연결 확인 중…</span>
@@ -912,8 +918,15 @@ function renderBrief(b,bid){
   </div>`;
 }
 
-/* ---- 예시 카드 */
+/* ---- 예시 카드 + 홈(초기 화면) 복원 */
+// 히어로는 첫 질문에서 제거된다. 홈 버튼으로 되돌릴 수 있게 원본 마크업을 잡아 둔다
+// (예시 카드가 아직 안 채워진 시점이라 템플릿이 깨끗하다).
+const HERO_TMPL = $("#hero") ? $("#hero").outerHTML : "";
+
+function buildGroups(){
 const groups=$("#groups");
+if(!groups) return;
+groups.innerHTML="";
 EXAMPLES.forEach(grp=>{
   const g=document.createElement("div"); g.className="group";
   g.innerHTML=`<div class="gl">${esc(grp.g)}</div>`;
@@ -926,6 +939,22 @@ EXAMPLES.forEach(grp=>{
   });
   g.appendChild(cards); groups.appendChild(g);
 });
+}
+buildGroups();
+
+function goHome(){
+  // 대화를 지우고 초기 화면(히어로 + 예시 카드)으로. 공유 URL 의 ?q= 도 걷어낸다.
+  log.innerHTML = HERO_TMPL;
+  buildGroups();
+  try{ history.replaceState(null, "", location.pathname); }catch(e){}
+  qEl.value=""; qEl.style.height="auto"; syncSend();
+  log.scrollTop = 0; qEl.focus();
+}
+$("#home").onclick = goHome;
+// 로고·타이틀 클릭도 홈 — 웹 관례.
+const brandEl=document.querySelector(".brand");
+if(brandEl){ brandEl.style.cursor="pointer"; brandEl.title="처음 화면으로";
+  brandEl.onclick=goHome; }
 
 /* ---- 말풍선 */
 function row(who){
