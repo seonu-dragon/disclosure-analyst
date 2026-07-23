@@ -331,9 +331,21 @@ _QUERY_NOISE = (
     "하는 회사", "하는 기업", "만드는 회사", "만드는 기업", "생산하는 회사",
     "다루는 회사", "관련 회사", "관련 기업", "영위하는 회사", "영위하는 기업",
     "회사 리스트", "기업 리스트", "회사 목록", "기업 목록", "리스트", "목록",
-    "알려줘", "보여줘", "찾아줘", "뭐야", "어디야", "있어", "테마",
+    "알려줘", "알려주세요", "보여줘", "보여주세요", "찾아줘", "찾아주세요",
+    "뭐야", "어디야", "있어", "궁금해", "테마",
+    "회사들", "기업들", "종목들", "업체들",
     "회사", "기업", "종목", "업체",
 )
+
+# 토큰 끝의 조사·복수 접미. **명사 끝 글자와 겹치는 조사(이·가·의·과·로 등)는 뺐다** —
+# '디스플레이'→'디스플레' 처럼 검색어 자체를 훼손한다. 여기 있는 것만 안전하게 뗀다.
+_JOSA_SUFFIXES = ("들을", "들이", "들은", "들의", "에서", "으로",
+                  "을", "를", "은", "는", "도", "만", "들")
+
+# 노이즈 제거 후 남는 순수 조사 파편 — "생산하는 회사(들을)" 에서 명사부만 지워지면
+# "들을" 이 토큰으로 남아 검색어를 오염시킨다. 토큰 전체가 이것이면 버린다.
+_JOSA_RESIDUE = {"들", "들을", "들이", "들은", "들의", "을", "를", "은", "는",
+                 "이", "가", "의", "에", "와", "과", "도", "만", "로", "등", "등등"}
 
 
 def query_term(query: str) -> str:
@@ -349,12 +361,24 @@ def query_term(query: str) -> str:
     # ⚠️ 업종 표현은 **필터로 따로 쓰이므로 검색어에서 걷어내야** 한다.
     #    안 걷어내면 "반도체 업종 중 HBM" 이 통째로 검색어가 되어 0건이 난다.
     t = re.sub(r"[가-힣A-Za-z·]+\s*(업종|산업)\s*(중에서|중에|중)?", " ", t)
-    for noise in _QUERY_NOISE:
+    # ⚠️ **긴 표현부터** 지운다. "하는 회사" 가 "생산하는 회사들" 보다 먼저 걸리면
+    #    "생산"·"들" 이 파편으로 남아 검색어를 오염시킨다
+    #    (실측: "D램을 생산하는 회사들을 알려줘" → 'D램을 생산 들을 .' → 0건 오답).
+    for noise in sorted(_QUERY_NOISE, key=len, reverse=True):
         t = t.replace(noise, " ")
-    # 남은 조사 정리
-    t = re.sub(r"(을|를|이|가|은|는|의|에|와|과|도|만)\s*$", "", t.strip())
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    # 토큰별 구두점·조사 정리 — 문자열 끝 한 번으로는 중간 토큰("D램을")을 못 지운다.
+    toks = []
+    for tok in t.split():
+        tok = tok.strip(".,!?~·'\"()[]")
+        if tok in _JOSA_RESIDUE:
+            continue
+        for suf in _JOSA_SUFFIXES:
+            if tok.endswith(suf) and len(tok) - len(suf) >= 2:
+                tok = tok[: -len(suf)]
+                break
+        if tok:
+            toks.append(tok)
+    return " ".join(toks).strip()
 
 
 def expand_terms(query: str, *, max_rounds: int = 3) -> list[str]:
@@ -476,8 +500,14 @@ def search(query: str, *, limit: int = 20, conn: sqlite3.Connection | None = Non
 
 
 def render(query: str, hits: list[BusinessHit], *, total_indexed: int = 0,
-           industry: str | None = None, excluded: int = 0) -> str:
-    lines = [f"[사업 개요 검색] '{query}' — {len(hits)}건"]
+           industry: str | None = None, excluded: int = 0,
+           detail_top: int = 15) -> str:
+    """검색 결과 렌더. **전수를 보여준다** — 상위는 근거 문장까지, 나머지는 이름 목록.
+
+    상위 N만 보여주고 침묵하면 "그게 전부" 로 읽힌다(부분 커버리지의 함정).
+    'OO 하는 회사 다 알려줘' 는 목록 질의이므로 매칭 전체를 낸다.
+    """
+    lines = [f"[사업 개요 검색] '{query}' — {len(hits)}개사"]
     if industry:
         lines.append(f"  업종 필터: {KSIC_MAJOR.get(industry, industry)}")
         if excluded:
@@ -494,8 +524,20 @@ def render(query: str, hits: list[BusinessHit], *, total_indexed: int = 0,
                      "다른 표현으로 다시 시도해 보세요(예: 제품명·기술명).")
         return "\n".join(lines)
     lines.append("")
-    for h in hits:
+    for h in hits[:detail_top]:
         lines.append("  " + h.line())
+    rest = hits[detail_top:]
+    if rest:
+        lines.append("")
+        lines.append(f"  [그 외 {len(rest)}개사 — 언급 빈도순, 전수]")
+        row: list[str] = []
+        for h in rest:
+            row.append(f"{h.company}({h.ticker})")
+            if len(row) == 5:
+                lines.append("    " + " · ".join(row))
+                row = []
+        if row:
+            lines.append("    " + " · ".join(row))
     # 업종 분포 — 테마가 어느 산업에 몰려 있는지가 그 자체로 정보다.
     dist: dict[str, int] = {}
     for h in hits:

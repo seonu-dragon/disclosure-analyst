@@ -567,10 +567,12 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
             return ev
         cov = business_index.coverage()
         industry = business_index.detect_industry(route.query)
-        hits = business_index.search(term, limit=15, industry=industry)
+        # 목록 질의는 전수가 답이다 — 상위 15만 주고 침묵하면 "그게 전부" 로 읽힌다.
+        # 렌더가 상위는 근거 문장까지, 나머지는 이름 전수 목록으로 나눠 보여준다.
+        hits = business_index.search(term, limit=500, industry=industry)
         excluded = 0
         if industry:
-            excluded = max(len(business_index.search(term, limit=60)) - len(hits), 0)
+            excluded = max(len(business_index.search(term, limit=500)) - len(hits), 0)
         if not hits:
             ev.reason = (f"'{term}' 로 사업 개요를 검색했으나 일치하는 회사가 "
                          f"없습니다. (수록 법인 {cov['수록 법인']:,}개 기준) "
