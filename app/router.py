@@ -62,9 +62,13 @@ class Intent(str, Enum):
 
 
 # 예측 요구 신호. 이 표현이 있으면 회사가 특정돼도 거절한다.
+# 의문형("오를까")만 있으면 관형형("내일 오를 종목")이 새서 되묻기로 빠진다(실측) —
+# 관형형·미래 표현을 함께 잡는다.
 FORECAST_MARKERS = (
     "오를까", "내릴까", "떨어질까", "예측", "예상 주가", "얼마까지",
     "사도 될까", "팔아야", "투자할 만", "target price", "목표주가",
+    "오를 종목", "오를 주식", "오를 만한", "오를것", "오를 것",
+    "떨어질 종목", "떨어질 것", "급등할", "급락할", "상승할 종목", "수익 날",
 )
 
 # 문맥 의존 예측 신호. "실적 전망 자료 공시 보여줘"·"추천사 제출 공시" 처럼 **정당한
@@ -115,9 +119,14 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     # 다른 의도보다 먼저 본다: "리츠 하는 회사" 의 '리츠' 가 공시유형·회사명으로
     # 새면 엉뚱한 경로를 탄다.
     (Intent.BUSINESS, ("하는 회사", "하는 기업", "만드는 회사", "만드는 기업",
-                       "관련 회사", "관련 기업", "회사 리스트", "기업 리스트",
-                       "회사 목록", "기업 목록", "영위하는", "사업하는",
-                       "다루는 회사", "생산하는 회사", "테마")),
+                       "관련 회사", "관련 기업", "관련된 회사", "관련된 기업",
+                       "회사 리스트", "기업 리스트", "회사 목록", "기업 목록",
+                       "영위하는", "사업하는", "다루는 회사", "생산하는 회사",
+                       # 실측 사각: "임플란트 제조사"·"HBM 관련주"·"게임 만드는 상장사"
+                       # ·"수소차 부품 만드는 곳" 이 전부 되묻기로 죽었다
+                       "제조사", "관련주", "상장사", "만드는 곳", "하는 곳",
+                       "생산하는 곳", "회사가 어디", "기업이 어디", "업체가 어디",
+                       "회사 알려", "기업 알려", "업체 알려", "테마")),
     # 공급계약(수주) — "OO 수주 있어?". '수주'·'공급계약' 은 특정적이라 앞에 둔다.
     #   '매출' 로 재무와 겹칠 수 있으나(수주는 '매출 대비 %' 를 말한다), 여기가 먼저다.
     (Intent.SUPPLY_CONTRACT, ("공급계약", "수주", "단일판매", "납품계약", "수주잔고",
@@ -256,21 +265,32 @@ _EVENT_HINTS = ("전환사채", "CB", "BW", "유상증자", "무상증자", "증
                 "평균", "수익률", "CAR", "스톡옵션", "수주", "공급계약")
 
 
+# 공시 이벤트 유형 단서(집계·목록의 대상이 '공시' 인 경우). 사업검색 마커와 겹치면
+# 크로스섹션이 맞다 — "요즘 CB 많이 찍는 회사가 어디야" 는 사업이 아니라 공시 질의다.
+_DOC_EVENT_HINTS = ("전환사채", "교환사채", "신주인수권", "CB", "BW", "EB",
+                    "유상증자", "무상증자", "감자", "자사주", "자기주식",
+                    "합병", "분할", "배당", "스톡옵션", "공급계약", "수주 공시")
+
+
 def detect_intent(query: str) -> Intent:
     q = str(query or "")
+    # 붙여쓰기 변형("바이오시밀러하는회사")도 잡는다 — 마커의 공백을 무시하고 재대조.
+    q_ns = q.replace(" ", "")
     if any(m in q for m in FORECAST_MARKERS):
         return Intent.FORECAST
     if (any(m in q for m in FORECAST_SOFT_MARKERS)
             and not any(m in q for m in LOOKUP_CONTEXT_MARKERS)):
         return Intent.FORECAST
     for intent, markers in INTENT_MARKERS:
-        hit = [m for m in markers if m in q]
+        hit = [m for m in markers if m in q or m.replace(" ", "") in q_ns]
         if not hit:
             continue
         if (intent is Intent.CROSS_SECTION
                 and all(m in _GENERIC_LIST_MARKERS for m in hit)
                 and not any(w in q for w in _EVENT_HINTS)):
             return Intent.BUSINESS
+        if intent is Intent.BUSINESS and any(w in q for w in _DOC_EVENT_HINTS):
+            return Intent.CROSS_SECTION
         return intent
     return Intent.LOOKUP
 

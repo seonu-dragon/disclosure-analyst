@@ -56,6 +56,18 @@ ALIASES = {
     "포스코": "005490",
 }
 
+# 영문 등록명의 한글 발음 표기 — DART 등록명이 "POSCO홀딩스"·"LG화학"·"SK하이닉스"라서
+# 사용자가 치는 "포스코홀딩스"·"엘지화학"·"에스케이하이닉스"가 통째로 해소 실패했다
+# (실측 2026-07-23: 4개사 전부 미해소). 접두를 영문으로 치환해 재조회한다.
+KOR_PREFIX_TO_ENG = (
+    ("에스케이", "sk"), ("엘지", "lg"), ("포스코", "posco"), ("케이티앤지", "kt&g"),
+    ("케이티", "kt"), ("지에스", "gs"), ("씨제이", "cj"), ("케이비", "kb"),
+    ("엔에이치", "nh"), ("디비", "db"), ("에이치디", "hd"), ("엘에스", "ls"),
+    ("엘엑스", "lx"), ("오씨아이", "oci"), ("에이치엘", "hl"), ("디엘", "dl"),
+    ("비지에프", "bgf"), ("에이치엠엠", "hmm"), ("에스오일", "s-oil"),
+    ("아이비케이", "ibk"), ("제이비", "jb"), ("비엔케이", "bnk"), ("디지비", "dgb"),
+)
+
 
 # --------------------------------------------------------------------- 공시유형
 
@@ -245,6 +257,15 @@ class EntityIndex:
         if norm in self._by_norm:
             return Resolution(raw, self._rank(self._by_norm[norm], raw),
                               liveness_known=self._liveness_known)
+
+        # 3.5) 한글 발음 표기 → 영문 등록명 접두 치환 ("포스코홀딩스" → "posco홀딩스").
+        #      영문 접두도 정규화(소문자·특수문자 제거: S-OIL → soil)해 키 형식을 맞춘다.
+        for kor, eng in KOR_PREFIX_TO_ENG:
+            if norm.startswith(kor):
+                alt = normalize_name(eng) + norm[len(kor):]
+                if alt in self._by_norm:
+                    return Resolution(raw, self._rank(self._by_norm[alt], raw),
+                                      liveness_known=self._liveness_known)
 
         # 4) 부분 일치 — 활성 법인만 대상으로 한다. 폐지 법인까지 넣으면 후보가 폭발한다.
         if fuzzy and len(norm) >= MIN_FUZZY_LEN and norm not in STOPWORDS:

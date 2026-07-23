@@ -26,6 +26,18 @@ import router  # noqa: E402
 TODAY = date(2026, 7, 18)
 
 CASES = [
+    # ── 2026-07-23 프로브에서 잡은 라우팅 사각 (재발 방지)
+    {"q": "임플란트 제조사 알려줘", "intent": router.Intent.BUSINESS},
+    {"q": "HBM 관련주 알려줘", "intent": router.Intent.BUSINESS},
+    {"q": "게임 만드는 상장사 알려줘", "intent": router.Intent.BUSINESS},
+    {"q": "바이오시밀러하는회사", "intent": router.Intent.BUSINESS},
+    {"q": "반도체장비회사 알려줘", "intent": router.Intent.BUSINESS},
+    {"q": "화장품 OEM 기업들을 알려줘.", "intent": router.Intent.BUSINESS},
+    {"q": "요즘 CB 많이 찍는 회사가 어디야", "intent": router.Intent.CROSS_SECTION},
+    {"q": "내일 오를 종목 알려줘", "intent": router.Intent.FORECAST},
+    {"q": "급등할 주식 알려줘", "intent": router.Intent.FORECAST},
+    {"q": "포스코홀딩스 작년 매출 얼마야?", "intent": router.Intent.FINANCIALS,
+     "ticker": "005490"},
     {
         "q": "다보링크가 2026년 7월에 발행한 전환사채 조건 알려줘",
         "intent": router.Intent.CONDITION,

@@ -186,6 +186,44 @@ def title_keywords(route: Route) -> list[str]:
 
 # --------------------------------------------------------------------- 수집
 
+# 사촌 유형 — "전환사채 없음" 이 최종 답이 되기 전에 확인할 이웃. 사용자가 유형명을
+# 섞어 쓰는 일이 흔하다(에코프로: CB 를 물었지만 실제 발행은 EB).
+_SIBLING_KINDS = {
+    "전환사채": ("교환사채", "신주인수권부사채"),
+    "신주인수권부사채": ("전환사채", "교환사채"),
+    "교환사채": ("전환사채", "신주인수권부사채"),
+    "유상증자": ("무상증자",),
+    "무상증자": ("유상증자",),
+}
+
+
+def _sibling_type_hint(ticker: str, doc_types) -> str:
+    """요청 유형은 0건일 때, 인덱스에 있는 인접 유형을 정직하게 알려준다."""
+    sibs: list[str] = []
+    for d in doc_types or []:
+        sibs.extend(_SIBLING_KINDS.get(d, ()))
+    sibs = [s for s in dict.fromkeys(sibs) if s not in set(doc_types or [])]
+    if not sibs:
+        return ""
+    try:
+        import index_store
+        conn = index_store.connect()
+        found = []
+        for s in sibs:
+            row = conn.execute(
+                "SELECT COUNT(*) c, MAX(file_date) d FROM events "
+                "WHERE ticker=? AND event_kind LIKE ?",
+                (str(ticker).zfill(6), f"%{s}%")).fetchone()
+            if row["c"]:
+                found.append(f"{s} {row['c']}건(최근 {row['d']})")
+        if found:
+            return ("다만 인접 유형인 " + ", ".join(found) + " 이(가) 있습니다 — "
+                    "이쪽을 찾으신 것이라면 해당 유형으로 다시 질문해 주세요.")
+    except Exception:
+        pass
+    return ""
+
+
 def fetch_company(route: Route, client: DartClient, *, today: date | None = None) -> Evidence:
     """회사가 특정된 질의. corp_code 경로 — 창 제한 없음, 빠름."""
     ev = Evidence(route=route)
@@ -217,6 +255,11 @@ def fetch_company(route: Route, client: DartClient, *, today: date | None = None
             f"{cand.name}({cand.ticker})의 {begin}~{end} 기간 {kinds} 공시가 "
             f"DART에 없습니다. (조회는 정상 수행되었고 결과가 0건입니다)"
         )
+        # 인접 유형 안내 — "전환사채 없음" 만 말하면 절반 답이다. 에코프로 실측:
+        # CB 는 없지만 교환사채(EB) 2건이 있었다. 사촌 유형이 인덱스에 있으면 알려준다.
+        hint = _sibling_type_hint(cand.ticker, route.doc_types)
+        if hint:
+            ev.reason += f" {hint}"
         return ev
 
     ev.disclosures = rows[:50]
@@ -525,9 +568,16 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
         # 테마어 = 질의에서 이벤트 표현과 '중 ~한 곳' 을 걷어낸 나머지
         term = business_index.query_term(
             re.split(r"중\s|중에서|중에", route.query)[0])
-        term = re.sub(r"(전환사채|CB|유상증자|무상증자|자기주식|자사주|합병|분할|BW)",
+        term = re.sub(r"(전환사채|CB|유상증자|무상증자|자기주식|자사주|합병|분할|BW|"
+                      r"리픽싱|풋옵션|콜옵션|발행한|발행|있는|없는|붙은|최근|요즘)",
                       "", term).strip()
         if not term:
+            # 테마 없이 조건만 남은 질의("리픽싱 있는 CB 발행한 회사들")는 테마 교차가
+            # 아니라 **전 종목 크로스섹션**이다 — 인덱스 경로(리픽싱 필터 보유)로 넘긴다.
+            # 종전에는 '리픽싱 있는  발행한' 같은 오염 검색어로 0건 오답이 났다.
+            alt = fetch_cross_section_indexed(route)
+            if alt is not None and alt.found:
+                return alt
             ev.reason = "어떤 사업 분야인지 알려주세요 (예: 'D램', '이차전지')."
             return ev
         refix = "리픽싱" in route.query
