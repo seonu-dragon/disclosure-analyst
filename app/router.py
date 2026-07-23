@@ -183,8 +183,9 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     (Intent.IMPACT, ("주가", "반응", "영향", "임팩트", "수익률", "얼마나 빠졌", "얼마나 올랐")),
     (Intent.CHAIN, ("전환됐", "전환 됐", "지금 어떻게", "진행", "잔량", "미전환",
                     "상환됐", "행사됐", "이후 어떻게")),
-    (Intent.CROSS_SECTION, ("평균", "기업들", "종목들", "몇 건", "비율은", "분포",
-                            "가장 많", "순위", "리스트", "목록")),
+    (Intent.CROSS_SECTION, ("평균", "기업들", "종목들", "회사들", "업체들",
+                            "몇 건", "비율은", "분포", "가장 많", "순위",
+                            "리스트", "목록")),
     # 재무 실적 조회 — 단일 회사의 매출·이익. 크로스섹션('평균 매출') 뒤에 둬서
     #   집계 질의를 가로채지 않게 한다. 과거 확정 실적 '조회' 지 '추정' 이 아니다.
     (Intent.FINANCIALS, ("매출", "영업이익", "당기순이익", "순이익", "영업이익률",
@@ -245,6 +246,16 @@ class Route:
         return " | ".join(bits)
 
 
+# 크로스섹션 마커 중 '집계' 가 아니라 그저 '목록' 인 일반어. 이것만으로 크로스섹션에
+# 보내면 "화장품 OEM 기업들을 알려줘" 가 공시 유형을 못 찾고 죽는다(실사용 오답).
+# 공시·이벤트 단서가 함께 있을 때만 크로스섹션, 없으면 사업검색이 맞다.
+_GENERIC_LIST_MARKERS = ("기업들", "종목들", "회사들", "업체들", "리스트", "목록")
+_EVENT_HINTS = ("전환사채", "CB", "BW", "유상증자", "무상증자", "증자", "감자",
+                "자사주", "자기주식", "합병", "분할", "배당", "공시", "발행",
+                "리픽싱", "소송", "회생", "부도", "영업정지", "감사의견", "희석",
+                "평균", "수익률", "CAR", "스톡옵션", "수주", "공급계약")
+
+
 def detect_intent(query: str) -> Intent:
     q = str(query or "")
     if any(m in q for m in FORECAST_MARKERS):
@@ -253,8 +264,14 @@ def detect_intent(query: str) -> Intent:
             and not any(m in q for m in LOOKUP_CONTEXT_MARKERS)):
         return Intent.FORECAST
     for intent, markers in INTENT_MARKERS:
-        if any(m in q for m in markers):
-            return intent
+        hit = [m for m in markers if m in q]
+        if not hit:
+            continue
+        if (intent is Intent.CROSS_SECTION
+                and all(m in _GENERIC_LIST_MARKERS for m in hit)
+                and not any(w in q for w in _EVENT_HINTS)):
+            return Intent.BUSINESS
+        return intent
     return Intent.LOOKUP
 
 

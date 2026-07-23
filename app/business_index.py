@@ -468,10 +468,18 @@ def search(query: str, *, limit: int = 20, conn: sqlite3.Connection | None = Non
     if not terms:
         return []
 
-    like = " OR ".join("overview LIKE ?" for _ in terms)
+    # 다단어 질의("화장품 OEM")는 정확 문구로만 찾으면 표기 변형('화장품 ODM·OEM',
+    # 'OEM 화장품')을 통째로 놓친다 — 실측 7건 vs 토큰 AND 수십 건. 문구 일치를
+    # 우선하되 **모든 토큰을 포함**하는 회사도 함께 회수한다.
+    tokens = [t for t in re.split(r"\s+", str(query).strip()) if len(t) >= 2]
+    clauses = " OR ".join("overview LIKE ?" for _ in terms)
     args = [f"%{t}%" for t in terms]
+    if len(tokens) >= 2:
+        clauses += " OR (" + " AND ".join("overview LIKE ?" for _ in tokens) + ")"
+        args += [f"%{t}%" for t in tokens]
+        terms = list(dict.fromkeys(terms + tokens))   # 스니펫·카운트에도 토큰 반영
     sql = (f"SELECT ticker, company, rcept_no, file_date, overview, induty "
-           f"FROM business WHERE ({like})")
+           f"FROM business WHERE ({clauses})")
     if industry:
         # ⚠️ 업종코드는 자릿수가 제각각(3~5)이라 **앞 2자리 접두**로 걸러야 한다.
         #    완전일치로 비교하면 같은 업종이 코드 길이에 따라 갈린다.
@@ -487,7 +495,9 @@ def search(query: str, *, limit: int = 20, conn: sqlite3.Connection | None = Non
             n = text.count(t)
             if not n:
                 continue
-            count += n
+            # 다단어 정확 문구("화장품 OEM")는 토큰 우연 동시출현(신발 OEM + 화장품
+            # 판매)보다 강한 신호다 — 가중해 문구 일치 회사를 앞세운다.
+            count += n * (3 if " " in t else 1)
             matched.append(t)
             if len(snippets) < 3:
                 i = text.find(t)
