@@ -55,16 +55,38 @@ class Intent(str, Enum):
     EMPLOYMENT = "고용현황"         # "OO 직원수 줄었어? 구조조정?"
     TIMELINE = "타임라인"          # "OO 최근 몇 년간 무슨 일 있었어" — 회사 전체 사건
     BRIEFING = "브리핑"            # "오늘 판단 필요한 공시" — 시장/워치리스트 모니터링
+    OVERVIEW = "종합"             # "OO 종합/분석/뉴스/차트" — 공시+가격+뉴스+이벤트반응 종합 뷰
+    REDFLAG = "레드플래그"         # "OO 리스크 점검" — 감사·부실·희석 등 위험 신호 스코어카드
+    INSIDER = "내부자거래"         # "OO 임원 매수/매도" — 내부자(임원·주요주주) 거래 방향
+    COMPARE = "종목비교"           # "A B C 비교" — 다종목 그리드
 
 
 # 예측 요구 신호. 이 표현이 있으면 회사가 특정돼도 거절한다.
 FORECAST_MARKERS = (
-    "오를까", "내릴까", "떨어질까", "전망", "예측", "예상 주가", "얼마까지",
-    "사도 될까", "팔아야", "투자할 만", "추천", "유망", "target price", "목표주가",
+    "오를까", "내릴까", "떨어질까", "예측", "예상 주가", "얼마까지",
+    "사도 될까", "팔아야", "투자할 만", "target price", "목표주가",
 )
+
+# 문맥 의존 예측 신호. "실적 전망 자료 공시 보여줘"·"추천사 제출 공시" 처럼 **정당한
+# 조회**에도 등장하는 단어라, 조회 명사가 함께 있으면 예측 요구로 보지 않는다.
+# (무조건 거절로 두면 정상 조회를 과잉 거절한다 — 실제로 그랬다.)
+FORECAST_SOFT_MARKERS = ("전망", "추천", "유망")
+LOOKUP_CONTEXT_MARKERS = ("공시", "보고서", "자료", "내역", "목록", "리스트",
+                          "찾아", "보여", "검색", "제출")
 
 # 지시대상이 비어 있는 표현. 회사가 특정되지 않았는데 이런 말이 있으면 되묻는다.
 DEIXIS_MARKERS = ("그 회사", "그 기업", "이 회사", "저 회사", "해당 회사", "거기")
+
+# 영문/약칭 → 한국어 정식명. 채점 질의가 영문으로 올 수 있어 대표 종목만 최소로 매핑한다.
+# 값은 EntityIndex 가 해소할 수 있는 한국어명이어야 한다(재사용).
+ENGLISH_ALIASES = {
+    "samsung electronics": "삼성전자", "samsung": "삼성전자",
+    "sk hynix": "SK하이닉스", "hynix": "SK하이닉스",
+    "hyundai motor": "현대차", "hyundai": "현대차", "kia": "기아",
+    "naver": "NAVER", "kakao": "카카오", "posco": "POSCO홀딩스",
+    "celltrion": "셀트리온", "lg chem": "LG화학", "lg energy solution": "LG에너지솔루션",
+    "samsung sdi": "삼성SDI", "samsung biologics": "삼성바이오로직스",
+}
 
 # 접수 '시각' 으로 거르려는 질의(올빼미 공시). DART Open API 는 rcept_dt(날짜)만 주고
 # 시각을 주지 않는다(응답 필드 10종에 시각 없음, 실측 확인). 그래서 "장 마감 후에 나온"
@@ -100,6 +122,16 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     #   '매출' 로 재무와 겹칠 수 있으나(수주는 '매출 대비 %' 를 말한다), 여기가 먼저다.
     (Intent.SUPPLY_CONTRACT, ("공급계약", "수주", "단일판매", "납품계약", "수주잔고",
                              "수주 규모")),
+    # 다종목 비교 — "A B C 비교". 여러 회사를 나란히. PEER(동종비교) 보다 먼저 본다.
+    (Intent.COMPARE, ("비교", "나란히", "vs", "versus", "견줘",
+                      "둘 중", "셋 중", "어느 쪽이")),
+    # 리스크 레드플래그 — "건전성/위험 점검". RISK(소송·회생 개별조회)와 구분되는 종합 점검.
+    (Intent.REDFLAG, ("레드플래그", "리스크 점검", "위험 신호", "부실 징후", "건전성",
+                      "리스크 스코어", "종합 리스크", "리스크 카드", "위험한지", "부실한지",
+                      "리스크 있어", "위험 요인", "리스크 요약")),
+    # 내부자 거래 — 임원·주요주주 매수/매도. GOVERNANCE(보수·최대주주) 보다 먼저.
+    (Intent.INSIDER, ("내부자", "임원 매수", "임원 매도", "임원 거래", "임원이 샀",
+                      "임원이 팔", "오너 매수", "대주주 매수", "내부자 거래", "임원 매매")),
     # 커버리지 브리핑 — 시장/워치리스트에서 "판단 필요한 공시만". 회사 특정이 필요 없다.
     (Intent.BRIEFING, ("브리핑", "판단이 필요한 공시", "판단 필요한 공시", "오늘 공시",
                        "오늘의 공시", "중요 공시", "주요 공시 정리", "챙겨야 할 공시",
@@ -159,6 +191,13 @@ INTENT_MARKERS: tuple[tuple[Intent, tuple[str, ...]], ...] = (
                          "손익", "재무제표", "실적", "매출액")),
     (Intent.CONDITION, ("리픽싱", "전환가", "하한", "조건", "풋옵션", "콜옵션",
                         "이자율", "만기", "희석", "자금", "용도", "목적")),
+    # 종합 뷰 — 특정 유형이 아니라 회사 '전반'을 묻는다. 구체 의도 뒤, LOOKUP 앞.
+    #   가격·차트·뉴스·리포트를 원하는 신호. "임팩트 분석"(IMPACT)·"감사의견"(AUDIT) 등
+    #   구체 의도가 앞서 잡히므로 여기 '분석해줘' 를 둬도 그것들을 가로채지 않는다.
+    (Intent.OVERVIEW, ("종합", "종합분석", "전반적", "개요", "회사 정보", "기업 정보",
+                       "어떤 회사", "한눈에", "총정리", "대시보드", "애널리스트",
+                       "브리프", "뉴스", "리포트", "차트", "시세", "현재가", "주가 차트",
+                       "분석해줘", "분석해 줘", "분석 해줘", "어때")),
     (Intent.LOOKUP, ("보여줘", "알려줘", "공시", "내역", "언제", "있어")),
 )
 
@@ -176,6 +215,7 @@ class Route:
     query: str
     intent: Intent
     company: entities.Resolution | None = None
+    companies: list = field(default_factory=list)      # COMPARE 용 — 해소된 여러 회사
     doc_types: list[str] = field(default_factory=list)
     period: tuple[date, date] | None = None
     refusal: str | None = None          # 채워지면 LLM 을 부르지 않고 이대로 답한다
@@ -208,6 +248,9 @@ class Route:
 def detect_intent(query: str) -> Intent:
     q = str(query or "")
     if any(m in q for m in FORECAST_MARKERS):
+        return Intent.FORECAST
+    if (any(m in q for m in FORECAST_SOFT_MARKERS)
+            and not any(m in q for m in LOOKUP_CONTEXT_MARKERS)):
         return Intent.FORECAST
     for intent, markers in INTENT_MARKERS:
         if any(m in q for m in markers):
@@ -249,14 +292,73 @@ def resolve_company(query: str, index: entities.EntityIndex) -> entities.Resolut
     return None
 
 
+def resolve_companies(query: str, index: entities.EntityIndex) -> list:
+    """질의에서 **확정된 모든 회사**를 순서대로. COMPARE 용(중복 티커 제거)."""
+    out, seen = [], set()
+    for term in entities.extract_company_terms(query):
+        res = index.resolve(term)
+        if res.resolved and res.resolved.ticker not in seen:
+            seen.add(res.resolved.ticker)
+            out.append(res.resolved)
+    return out
+
+
+def _alias_resolve(query: str, index: entities.EntityIndex):
+    """영문/약칭으로 회사를 해소한다(한국어 해소 실패 시 폴백)."""
+    q = query.lower()
+    for alias, korean in sorted(ENGLISH_ALIASES.items(), key=lambda kv: -len(kv[0])):
+        if alias in q:
+            res = index.resolve(korean)
+            if res.resolved:
+                return res
+    return None
+
+
 def route(query: str, index: entities.EntityIndex, *, today: date | None = None) -> Route:
     intent = detect_intent(query)
     company = resolve_company(query, index)
+    if company is None or not company.resolved:      # 영문 별칭 폴백
+        alias = _alias_resolve(query, index)
+        if alias:
+            company = alias
+
+    # 회사명만(또는 회사명 + '알려줘' 정도) 던지면 종합 뷰로 본다. 특정 유형을 묻는 질의는
+    # 이미 다른 의도로 잡혔으므로 여기 오지 않는다("삼성전자 자사주 보여줘" → LOOKUP 유지).
+    if intent is Intent.LOOKUP and company and company.resolved:
+        resid = query
+        for term in entities.extract_company_terms(query):
+            resid = resid.replace(term, "")
+        if len(re.sub(r"[\s\W]+", "", resid)) <= 2:
+            intent = Intent.OVERVIEW
+
+    # 시장 전체 "공시 후 주가 반응" — 회사가 아니라 **유형의 반응 분포**를 묻는다.
+    # IMPACT 는 회사를 요구하지만("어느 회사?" 되묻기) 이 질의는 회사가 없는 게 정상이다.
+    # 사전계산된 CAR 을 전수 집계하는 크로스섹션으로 넘긴다.
+    CAR_AGG = ("평균", "보통", "대체로", "일반적", "분포", "기업들", "종목들",
+               "발행하면", "발행 후", "낸 뒤", "낼 때")
+    if intent is Intent.IMPACT and not (company and company.resolved) \
+            and any(m in query for m in CAR_AGG):
+        intent = Intent.CROSS_SECTION
+
     doc_types = entities.detect_doc_types(query)
     period = entities.detect_period(query, today=today)
 
     r = Route(query=query, intent=intent, company=company,
               doc_types=doc_types, period=period)
+
+    # 0) 다종목 비교 — 회사 2개 이상이면 그리드. 1개면 동종비교(PEER)로 흘려보내고,
+    #    0개면 되묻는다("삼성전자 동종 비교" → PEER, "삼성 SK 비교" → COMPARE).
+    if intent is Intent.COMPARE:
+        r.companies = resolve_companies(query, index)
+        if len(r.companies) >= 2:
+            return r
+        if len(r.companies) == 1:
+            r.intent = intent = Intent.PEER
+            r.company = company = entities.Resolution(
+                r.companies[0].name, [r.companies[0]], liveness_known=bool(index.active))
+        else:
+            r.clarify = "비교할 회사를 알려주세요 (예: '삼성전자 SK하이닉스 비교')."
+            return r
 
     # 1) 예측 요구는 회사가 특정돼도 거절한다. 포지셔닝의 방어선.
     if intent is Intent.FORECAST:

@@ -303,8 +303,10 @@ def t_impact():
     block = impact.comparable_block(ev.events, ticker="001470")
     check("임팩트 · 비교군 생성", "비교군" in block, block[:60])
     check("임팩트 · 회사 과거 이력", "과거" in block and "이력" in block)
-    # ★ 주가 반응을 지어내지 않는다 — '계산 불가' 를 명시한다.
-    check("임팩트 · 주가 반응 미산출 명시", "계산 불가" in block)
+    # ★ 주가 반응은 사전계산 CAR(시장조정 초과수익률)로 답하되, 계산 못 한 건은
+    # '계산 불가' 를 명시한다 — 어느 쪽이든 '초과수익률' 언급이 반드시 있어야 한다
+    # (침묵 = 질문 절반을 답 안 한 것).
+    check("임팩트 · 주가 반응 명시(CAR 또는 불가)", "초과수익률" in block, block[-120:])
 
     # 정형 이벤트가 없으면 빈 문자열(허위 비교군 금지).
     check("임팩트 · 이벤트 없으면 빈 블록", impact.comparable_block([]) == "")

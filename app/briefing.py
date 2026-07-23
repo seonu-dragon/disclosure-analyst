@@ -239,7 +239,7 @@ def render_brief(result: dict) -> str:
     lines = [f"[커버리지 브리핑] {result['기간']} · {result['대상']}",
              f"이벤트 {result['검토 대상 이벤트']}건 중 {result['브리핑 선별']}건 선별"]
     if result["미수집일"]:
-        lines.append(f"⚠ 미수집일 {len(result['미수집일'])}일: {', '.join(result['미수집일'][:5])}"
+        lines.append(f"※ 미수집일 {len(result['미수집일'])}일: {', '.join(result['미수집일'][:5])}"
                      + (" 외" if len(result["미수집일"]) > 5 else ""))
     lines.append("")
     for it in result["items"]:

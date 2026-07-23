@@ -52,6 +52,16 @@ class DartError(RuntimeError):
     pass
 
 
+# 신선도 TTL(시간). 무기한 캐시는 두 가지를 썩힌다 — ① 목록(list.json)은 새 공시가
+# 올라와도 어제 받은 목록을 영원히 재사용하고, ② status 013("데이터 없음") 캐시는 이후
+# 실제 공시가 떠도 계속 "없음" 으로 답한다(거짓 부재). 정형 상세(과거 공시의 값)는
+# 불변이므로 TTL 을 두지 않는다. 평가 당일 신선도가 필요하면 env 로 더 줄인다.
+try:
+    _FRESH_TTL_H = float(config.get("DART_CACHE_TTL_H") or 24)
+except (TypeError, ValueError):
+    _FRESH_TTL_H = 24.0
+
+
 @dataclass
 class DartClient:
     api_key: str = field(default_factory=config.dart_key)
@@ -68,12 +78,39 @@ class DartClient:
         d.mkdir(parents=True, exist_ok=True)
         return d / f"{key}.json"
 
+    @staticmethod
+    def _cache_fresh(cp, data: dict, path: str, params: dict) -> bool:
+        """이 캐시를 재사용해도 되는가.
+
+        TTL 은 **새 공시가 결과를 바꿀 수 있는 조회**에만 적용한다:
+        목록(list*)이거나 부재(013) 응답이면서, 조회창이 열려 있거나(end_de 없음)
+        창의 끝이 최근 7일 안인 경우. 끝이 오래전에 닫힌 창은 결과가 불변이므로
+        재조회는 쿼터 낭비다. 정형 상세(과거 공시의 값)도 불변 — TTL 없음.
+        """
+        is_listing = path.startswith("list")
+        is_absent = str(data.get("status")) == "013"
+        if not (is_listing or is_absent):
+            return True
+        end = str(params.get("end_de") or "")
+        if len(end) == 8 and end.isdigit():
+            end_date = f"{end[:4]}-{end[4:6]}-{end[6:8]}"
+            cutoff = (date.today() - timedelta(days=7)).isoformat()
+            if end_date < cutoff:
+                return True                           # 닫힌 과거 창 — 불변
+        try:
+            age_h = (time.time() - cp.stat().st_mtime) / 3600
+        except OSError:
+            return False
+        return age_h <= _FRESH_TTL_H
+
     def get(self, path: str, params: dict) -> dict:
         """DART API 호출. status 는 호출자가 판단하도록 그대로 돌려준다."""
         cp = self._cache_path(path, params) if self.cache else None
         if cp is not None and cp.exists():
             try:
-                return json.loads(cp.read_text(encoding="utf-8"))
+                data = json.loads(cp.read_text(encoding="utf-8"))
+                if self._cache_fresh(cp, data, path, params):
+                    return data
             except Exception:
                 pass                                  # 캐시가 깨졌으면 그냥 다시 받는다
 

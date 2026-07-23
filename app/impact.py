@@ -1,15 +1,12 @@
-"""기능 ② 이벤트 임팩트 리포트 — **주가 없이 가능한 부분**.
+"""기능 ② 이벤트 임팩트 리포트 — 비교군 구성 + 사전계산 CAR.
 
 기획서 ②는 네 조각이다: ⑴ 조건 정형 요약 ⑵ 유사 사례 N건의 주가 반응 분포
 ⑶ 조건별 분해 ⑷ 해당 기업 과거 동일 이벤트 이력.
 
-⑵⑶은 **주가 데이터**가 있어야 한다(레이어2 미구현·외부 수집 허용 미확정). 그러나
-⑵의 절반 — "무엇과 비교할 것인가", 즉 **유사 조건의 사례 집합** — 과 ⑷ 과거 이력은
-주가 없이 인덱스만으로 만들 수 있다. 애널리스트가 임팩트를 가늠할 때 **가장 먼저 하는
-일이 비교군 구성**이고, 그 노동을 여기서 없앤다.
-
-주가 반응 열은 비워 두고 "계산 불가" 를 명시한다(render 가 이미 고지). 여기서 채우는 것은
-**비교 대상**이지 반응이 아니다 — 못 하는 것을 하는 척하지 않는다.
+⑵⑷ 는 인덱스로 만들고, 주가 반응은 `car_index`(레이어2 사전계산, 시장조정 초과수익률)를
+읽어 얹는다 — overview 경로와 **같은 소스**를 쓰므로 경로에 따라 답이 갈리지 않는다.
+CAR 이 없는 이벤트(신규 상장·주가 소스 결측 등)는 값을 지어내지 않고 "계산 불가" 를
+명시한다. 0% 는 '반응 없음' 이지 '계산 못 함' 이 아니다.
 """
 
 from __future__ import annotations
@@ -53,19 +50,23 @@ def comparable_block(events: list[dict], *, ticker: str = "", conn=None) -> str:
 
     lines: list[str] = []
 
-    # ⑷ 이 회사 과거 동일 이벤트 이력 (시드 이벤트 제외).
+    # ⑷ 이 회사 과거 동일 이벤트 이력 (시드 이벤트 제외). 사전계산 CAR 이 있으면 얹는다.
     seed_rc = str(prim.get("raw", {}).get("rcept_no", ""))
     own = [r for r in rows if r["ticker"] == ticker and r["rcept_no"] != seed_rc]
     own.sort(key=lambda r: r["file_date"], reverse=True)
+    cars = _car_map(conn, [r["rcept_no"] for r in own[:5]])
     if own:
         lines.append(f"[이 회사의 과거 {kind} 이력 {len(own)}건]")
         for r in own[:5]:
             d = r["dilution_pct"]
+            car = cars.get(r["rcept_no"])
             lines.append(f"  {r['file_date']} {kind}"
                          + (f" · 희석 {d}%" if d is not None else "")
-                         + (f" · {r['amount']/1e8:,.0f}억원" if r.get("amount") else ""))
+                         + (f" · {r['amount']/1e8:,.0f}억원" if r.get("amount") else "")
+                         + (f" · 공시 후 CAR {car:+.1f}%" if car is not None else ""))
 
-    # ⑵(절반) 유사 조건 사례 — 같은 유형 + 희석률 근접, 다른 회사.
+    # ⑵ 유사 조건 사례 — 같은 유형 + 희석률 근접, 다른 회사. 비교군 전체의
+    # 공시 후 CAR 분포(시장조정 초과수익률, 사전계산)를 함께 낸다.
     if target is not None:
         cand = [r for r in rows if r["ticker"] != ticker
                 and r["dilution_pct"] is not None
@@ -77,10 +78,37 @@ def comparable_block(events: list[dict], *, ticker: str = "", conn=None) -> str:
             for r in cand[:MAX_COMPARABLES]:
                 lines.append(f"  {r['company']}({r['ticker']}) "
                              f"희석 {r['dilution_pct']}% · {r['file_date']}")
-            lines.append(f"  → 비교군 {len(cand)}개사. **주가 반응(초과수익률)은 주가 소스 "
-                         f"연결 후 이 비교군에 대해 산출됩니다**(현재 계산 불가).")
+            dist = {}
+            try:
+                import car_index
+                dist = car_index.distribution_rcepts(
+                    conn, [r["rcept_no"] for r in cand])
+            except Exception:
+                dist = {}
+            if dist:
+                lines.append(
+                    f"  → 비교군 {len(cand)}개사 중 {dist['n']}건의 공시 후 주가 반응"
+                    f"(시장조정 초과수익률 CAR, D0 기준): 평균 {dist['mean']:+.1f}% · "
+                    f"중앙값 {dist['median']:+.1f}% · 하락 {dist['neg']}/{dist['n']}건")
+            else:
+                lines.append(f"  → 비교군 {len(cand)}개사. 주가 반응(초과수익률)은 이 "
+                             f"비교군에 대해 현재 계산 불가(주가 데이터 결측)입니다.")
 
     return "\n".join(lines)
+
+
+def _car_map(conn, rcepts) -> dict:
+    """접수번호 → 사전계산 CAR(D0). 없으면 빈 dict — 값을 만들지 않는다."""
+    rcepts = [r for r in rcepts if r]
+    if not rcepts:
+        return {}
+    try:
+        q = ("SELECT rcept_no, car_d0 FROM event_car "
+             "WHERE status='ok' AND rcept_no IN (%s)" % ",".join("?" * len(rcepts)))
+        return {r["rcept_no"]: r["car_d0"] for r in conn.execute(q, rcepts)
+                if r["car_d0"] is not None}
+    except Exception:
+        return {}
 
 
 if __name__ == "__main__":

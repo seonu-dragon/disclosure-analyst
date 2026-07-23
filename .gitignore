@@ -1,9 +1,13 @@
-# DART 응답 캐시 — 재생성 가능하고, 전량 수집 시 수백 MB 로 불어난다.
+# DART 응답 캐시 — 재생성 가능. 전량 수집 상태에서 **11.5GB/2.6만 파일**(2026-07-23 실측).
+# 폴더째 zip 으로 제출·이관할 때는 이 캐시를 반드시 빼고 묶을 것.
 data/cache/
 data/eval_runs/
+data/audit/
 # 사전 구축 인덱스·사업검색 DB — 재생성 가능한 대용량 바이너리(합 ~79MB).
 # 코드/문서만 버전관리하고 데이터 블롭은 추적하지 않는다(OneDrive 가 사본을 갖는다).
 data/*.sqlite3
+data/*.sqlite3-shm
+data/*.sqlite3-wal
 .env
 __pycache__/
 *.pyc

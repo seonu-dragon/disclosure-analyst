@@ -27,8 +27,9 @@ if str(APP) not in sys.path:
 
 import server as srv  # noqa: E402
 
-PORT = 8123
-BASE = f"http://127.0.0.1:{PORT}"
+# 고정 포트는 스테일 서버(이전 실행 잔재)가 요청을 가로채 낡은 코드를 채점하는 사고를
+# 만든다(실제로 있었다). OS 가 주는 임시 포트를 받아 BASE 를 그때 정한다.
+BASE = ""
 REQUIRED_FIELDS = ("answer", "citations", "refused", "clarifying", "noRecords", "latencyMs")
 
 
@@ -57,7 +58,9 @@ def _get(path: str) -> tuple[int, dict]:
 
 
 def main() -> int:
-    httpd = ThreadingHTTPServer(("127.0.0.1", PORT), srv.Handler)
+    global BASE
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    BASE = f"http://127.0.0.1:{httpd.server_address[1]}"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     time.sleep(0.5)
 
@@ -115,9 +118,13 @@ def main() -> int:
     check("동시 요청 6건 모두 200", results and all(c == 200 for c in results), f"{results}")
 
     # 9) 하드 타임아웃 가드 — 예산을 초과하면 200 으로 정직한 시간초과 응답을 돌려준다
-    #    (서버가 무한 대기하지 않는다). 예산을 아주 짧게 강제해 발동시킨다.
+    #    (서버가 무한 대기하지 않는다). 실제 질의는 캐시가 데워지면 1ms 안에 끝나
+    #    발동이 시점 의존적이므로, 느린 응답 함수를 주입해 결정적으로 발동시킨다.
+    import render as render_mod
     saved = srv.HARD_TIMEOUT_MS
-    srv.HARD_TIMEOUT_MS = 1
+    saved_answer = render_mod.answer
+    srv.HARD_TIMEOUT_MS = 50
+    render_mod.answer = lambda q: (time.sleep(2), saved_answer(q))[1]
     try:
         code, data = _post("/query", json.dumps(
             {"query": "삼성전자 최근 자기주식 취득 공시 보여줘"}).encode("utf-8"))
@@ -126,6 +133,7 @@ def main() -> int:
               and data.get("backend") == "timeout", f"code={code} {data.get('backend')}")
     finally:
         srv.HARD_TIMEOUT_MS = saved
+        render_mod.answer = saved_answer
 
     httpd.shutdown()
     print(f"\n{9 - failures}/9 통과")

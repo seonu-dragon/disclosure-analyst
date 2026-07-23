@@ -483,7 +483,7 @@ def render(query: str, hits: list[BusinessHit], *, total_indexed: int = 0,
         if excluded:
             # 조용히 빼면 사용자는 놓친 걸 모른다. KSIC 분류가 산업 인식과 어긋나는
             # 경우가 많아(반도체 장비 = '기타 기계·장비') 배제 규모를 반드시 알린다.
-            lines.append(f"  ⚠ 업종이 다른 {excluded}개사가 제외됐습니다. "
+            lines.append(f"  ※ 업종이 다른 {excluded}개사가 제외됐습니다. "
                          f"KSIC 분류는 통념과 다를 수 있습니다"
                          f"(예: 반도체 장비 → '기타 기계·장비'). "
                          f"필터 없이 다시 보려면 '업종' 없이 질문해 주세요.")

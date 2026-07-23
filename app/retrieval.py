@@ -66,6 +66,8 @@ class Evidence:
     citations: list[Citation] = field(default_factory=list)
     # 확장기능(정기보고서·리스크) 결과. 모듈이 자체 렌더를 갖고 있어 텍스트 블록으로 담는다.
     sections: list[tuple[str, str]] = field(default_factory=list)
+    # 통합 애널리스트 뷰(공시+가격+차트+이벤트반응+뉴스+리포트). UI 가 리치 렌더에 쓴다.
+    overview: dict | None = None
 
     def add_citation(self, row: dict) -> None:
         c = Citation(row.get("rceptNo", ""), row.get("title", ""),
@@ -326,6 +328,20 @@ def fetch_cross_section_indexed(route: Route, *, today: date | None = None) -> E
         ev.stats["평균 발행금액"] = f"{sum(amounts) / len(amounts):,.0f}원"
     if refix_known:
         ev.stats["리픽싱 조항 있음"] = f"{refix_yes}/{refix_known} ({refix_yes / refix_known * 100:.0f}%)"
+
+    # 공시 후 주가 반응(CAR) — 질의가 반응/주가를 물으면 사전계산 인덱스를 전수 집계한다.
+    if any(m in route.query for m in
+           ("주가", "반응", "수익률", "올랐", "빠졌", "하락", "상승", "움직", "CAR", "초과수익")):
+        import car_index
+        dist = car_index.distribution(conn, api, corp_cls=corp_cls,
+                                      begin=eff_begin, end=eff_end, has_refix=has_refix)
+        if dist:
+            sig = (f"통계적으로 유의(t={dist['t']}, p<0.05)" if dist.get("sig")
+                   else f"0과 통계적으로 구분되지 않음(t={dist['t']})")
+            ev.stats["공시 후 주가반응(CAR, D-5~D+5 시장조정)"] = (
+                f"평균 {dist['mean']:+.2f}% · 중앙값 {dist['median']:+.2f}% · "
+                f"음(-) {dist['neg']}/{dist['n']} · 사분위 {dist['p25']:+.1f}~{dist['p75']:+.1f}% · {sig}")
+
     if eff_begin > begin_s:
         ev.stats["_표본한계"] = (
             f"질의 기간은 {begin_s}부터이나 인덱스 보유분이 {idx_begin}부터입니다. "
@@ -528,6 +544,16 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
             for e in h.events[:2]:
                 ev.add_citation({"rceptNo": e["rcept_no"], "title": e["event_kind"],
                                  "fileDate": e["file_date"], "company": h.company})
+        # 테마 CAR — "그 테마의 이 공시들 이후 주가는?" 반응을 물으면 사전계산 CAR 을 얹는다.
+        if any(m in route.query for m in ("주가", "반응", "수익률", "올랐", "빠졌", "움직")):
+            import car_index
+            import index_store
+            rcepts = [e["rcept_no"] for h in res.hits for e in h.events]
+            dist = car_index.distribution_rcepts(index_store.connect(), rcepts)
+            if dist and isinstance(ev.stats.get("요약"), list):
+                ev.stats["요약"].insert(0,
+                    f"테마 공시 후 주가반응(CAR D-5~D+5): 평균 {dist['mean']:+.2f}% · "
+                    f"중앙값 {dist['median']:+.2f}% · 음(-) {dist['neg']}/{dist['n']}")
         ev.found = True
         return ev
 
@@ -647,6 +673,67 @@ def fetch_extension(route: Route, client: DartClient) -> Evidence:
     return ev
 
 
+def fetch_overview(route: Route, client: DartClient) -> Evidence:
+    """통합 애널리스트 뷰 — 공시·가격·차트·이벤트반응·뉴스·리포트를 한 번에 조립한다."""
+    import overview
+
+    ev = Evidence(route=route)
+    cand = route.company.resolved
+    try:
+        brief = overview.build(cand.ticker, cand.name, client=client)
+    except Exception as exc:
+        ev.reason = (f"{cand.name}({cand.ticker}) 종합 브리프 생성 중 "
+                     f"오류가 발생했습니다({type(exc).__name__}).")
+        return ev
+    ev.overview = brief.to_dict()
+    # 근거 링크(DART) — 유형·날짜를 살려 인용을 읽기 좋게. 뉴스·리포트 링크는 brief 안에 있다.
+    for d in brief.disclosures:
+        ev.add_citation({"rceptNo": d["rcept"], "title": d["kind"],
+                         "fileDate": d["date"], "company": cand.name})
+    for e in brief.impact.get("events", []):
+        if e.get("rcept"):
+            ev.add_citation({"rceptNo": e["rcept"], "title": e["kind"],
+                             "fileDate": e["date"], "company": cand.name})
+    ev.found = True
+    return ev
+
+
+def fetch_card(route: Route, client: DartClient) -> Evidence:
+    """레드플래그·내부자 거래 — 모듈이 구조화 dict(to_dict)를 주면 brief 로 실어 보낸다."""
+    ev = Evidence(route=route)
+    cand = route.company.resolved
+    mod_name = "redflags" if route.intent is Intent.REDFLAG else "insider"
+    try:
+        import importlib
+        mod = importlib.import_module(mod_name)
+        prof = mod.build(cand.ticker, cand.name, client=client)
+    except Exception as exc:
+        ev.reason = (f"{cand.name}({cand.ticker}) 조회 중 오류가 발생했습니다"
+                     f"({type(exc).__name__}).")
+        return ev
+    ev.overview = prof.to_dict()
+    for rc in list(dict.fromkeys(getattr(prof, "rcept_nos", []) or []))[:15]:
+        ev.add_citation({"rceptNo": rc, "title": route.intent.value,
+                         "fileDate": "", "company": cand.name})
+    ev.found = True
+    return ev
+
+
+def fetch_compare(route: Route, client: DartClient) -> Evidence:
+    """다종목 비교 그리드."""
+    import compare
+
+    ev = Evidence(route=route)
+    try:
+        pairs = [(c.ticker, c.name) for c in route.companies[:5]]
+        ev.overview = compare.build(pairs, client=client)
+    except Exception as exc:
+        ev.reason = f"비교 생성 중 오류가 발생했습니다({type(exc).__name__})."
+        return ev
+    ev.found = True
+    return ev
+
+
 def fetch(route: Route, client: DartClient | None = None,
           *, today: date | None = None) -> Evidence:
     """라우팅 결과 → 근거. 라우터가 이미 막은 질의는 여기 오지 않는다."""
@@ -654,6 +741,31 @@ def fetch(route: Route, client: DartClient | None = None,
         return Evidence(route=route, reason=route.refusal or route.clarify or "")
 
     client = client or DartClient()
+    if route.intent is Intent.OVERVIEW and route.company and route.company.resolved:
+        return fetch_overview(route, client)
+
+    # 리스크 레드플래그 / 내부자 거래 — 회사 특정 필요, 구조화 카드로 응답.
+    if route.intent in (Intent.REDFLAG, Intent.INSIDER) \
+            and route.company and route.company.resolved:
+        return fetch_card(route, client)
+
+    # 다종목 비교 그리드.
+    if route.intent is Intent.COMPARE and len(route.companies) >= 2:
+        return fetch_compare(route, client)
+
+    # IMPACT + 회사 특정 — "OO가 CB 발행했을 때 주가 반응". 부재(삼성 CB)는 그대로
+    # noRecords 로 두고, 이력이 있으면 실제 CAR 브리프를 얹는다(사전계산이라 즉답).
+    if route.intent is Intent.IMPACT and route.company and route.company.resolved:
+        ev = fetch_company(route, client, today=today)
+        if ev.found:
+            try:
+                import overview
+                cand = route.company.resolved
+                ev.overview = overview.build(cand.ticker, cand.name, client=client,
+                                             focus="impact").to_dict()
+            except Exception:
+                pass                    # 브리프 실패해도 기본 응답은 유지
+        return ev
     # PEER 는 EXTENSION_MODULES 에 없다(build 시그니처가 달라 fetch_extension 안에서
     # 따로 처리). 디스패치 조건에서 빠뜨리면 조용히 일반 조회로 떨어진다 — 실제로 그랬다.
     if (route.intent in EXTENSION_MODULES or route.intent is Intent.PEER

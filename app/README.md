@@ -107,16 +107,24 @@
 | `eval/test_retrieval.py` | 근거 수집 회귀 | 4/4 |
 | `eval/test_api_mapping.py` | 제목→API 매핑 의미 검증 | 4/4 |
 | `eval/test_event_study.py` | 이벤트 스터디 계산 검증 | 6/6 |
-| `eval/test_server.py` | 서버 견고성(+하드 타임아웃) | 9/9 |
+| `eval/test_server.py` | 서버 견고성(+하드 타임아웃, 임시 포트) | 9/9 |
 | `eval/test_new_features.py` | 공급계약·재무·M&A·스톡옵션·S6·타임라인·테마M&A·브리핑·고용·임팩트 회귀 | 68/68 |
+| `eval/test_extensions.py` | 확장기능(#1~13)·S3·S8 회귀 | 45/45 |
+| `eval/test_analyst.py` | 종합 뷰(개요·CAR·레드플래그·비교) 회귀 | 31/31 |
+| `eval/test_business_search.py` | 사업검색·테마 교차 회귀 | 39/39 |
 
-**미구현**: 레이어2 주가 소스 연결. **임시**: 생성 모델이 Gemini (제출 전 HCX 필수).
+**레이어2(주가 반응)**: FinanceDataReader 어댑터 + `car_index.py` 사전계산으로 **동작**
+(CAR 2,020건, 2026-07-23 기준). 단 무료 소스라 08.06 외부 데이터 허용 여부에 따라
+교체/비활성 결정 필요. **임시**: 생성 모델이 Gemini (제출 전 HCX 필수 — `LLM_BACKEND=hcx`
+로 고정하면 키 누락 시 하드 실패한다).
 
 ## 실행
 
 ```bash
-py -X utf8 eval/harness.py            # 하네스 배선 확인
+py -X utf8 eval/harness.py --answer server:answer_query   # 실채점 (36문항)
+py -X utf8 eval/harness.py            # 배선 확인만 (answer_fn 미연결 — 전부 0점이 정상)
 py -X utf8 llm.py                     # HCX 스모크 테스트 (키 필요)
+py -X utf8 server.py                  # 평가용 서버 (기동 시 인덱스 자동 증분 갱신)
 ```
 
 `DART_API_KEY` 는 `Mir_US_Stocks/.env` 에서 자동으로 읽는다.
@@ -217,7 +225,7 @@ DS005 가 풋/콜을 안 주므로 원문에서 뽑는다. **2단 구조**:
 1. **구간 추출 (규칙, 결정적)** — 앵커로 옵션 조항 근처만 자른다. LLM 없이 돌아가고
    지금 회귀 테스트가 있다(`eval/test_options_evidence.py`, 4/4 통과).
 2. **구조화 (LLM)** — 잘라낸 구간을 스키마로 채운다. 현재 Gemini(임시)로 동작 확인,
-   골드셋 5건으로 계측한다(`eval/score_extraction.py`). HCX 전환 후 재측정 필요.
+   골드셋 10건으로 계측한다(`eval/score_extraction.py`). HCX 전환 후 재측정 필요.
 
 ### 규칙만으로 안 되는 이유 (실측 근거)
 
@@ -501,8 +509,8 @@ LLM 을 부르기 전에 결정적으로 풀 수 있는 것은 규칙으로 푼�
 
 | 기획서 항목 | 상태 | 비고 |
 |---|---|---|
-| ① 커버리지 브리핑 | 동작 | 중요도 3항 중 **주가반응 항 누락**(레이어2 미구현) — 출력에 명시 |
-| ② 이벤트 임팩트 리포트 | **미구현** | 레이어2(주가 반응) 필요 → 외부 데이터 허용 여부(08.06) 대기 |
+| ① 커버리지 브리핑 | 동작 | 중요도 3항 중 **주가반응 항 누락**(CAR 인덱스 연결은 추후) — 출력에 명시 |
+| ② 이벤트 임팩트 리포트 | **동작** | 비교군 + 과거 이력 + **공시 후 CAR**(사전계산 인덱스, `impact.py`↔`car_index.py`). 소스 라이선스는 08.06 확인 |
 | ③ 기업 이벤트 타임라인 | 동작 | 잠재 희석 합산·반복 조달·리픽싱 하한 경고 |
 | ④ 보고서 diff | 동작 | 정정공시 자체의 「정정사항」 표를 파싱(추론 아님) |
 | ⑤ 크로스섹션 쿼리 | 동작 | 인덱스 기반, 12분 → 22ms |

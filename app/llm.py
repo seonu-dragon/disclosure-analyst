@@ -41,6 +41,7 @@ class Completion:
 
 class LLM(Protocol):
     name: str
+    compliant: bool    # 대회 규정(HCX 계열) 준수 백엔드인가 — 문자열 매칭 대신 이 속성으로 판별
 
     def complete(self, messages: list[Message], **kw) -> Completion: ...
 
@@ -61,9 +62,52 @@ class HyperClovaX:
     timeout: int = 60
     max_retries: int = 3
     name: str = "hyperclova-x"
+    compliant: bool = True
 
     def _endpoint(self) -> str:
-        return f"{self.host}/testapp/v3/chat-completions/{self.model}"
+        # 발급 키 유형에 따라 경로가 갈린다(테스트앱 /testapp, 서비스앱 /serviceapp,
+        # 최신 v3 는 접두 없이 /v3). 키 수령 후 smoke_test 로 확정하고, 코드 수정 없이
+        # .env 로 바꿀 수 있게 열어 둔다. CLOVASTUDIO_ENDPOINT 는 전체 URL 오버라이드.
+        override = config.get("CLOVASTUDIO_ENDPOINT")
+        if override:
+            return override
+        prefix = (config.get("CLOVASTUDIO_APP_TYPE") or "testapp").strip("/")
+        prefix = "" if prefix in ("none", "-") else f"/{prefix}"
+        return f"{self.host}{prefix}/v3/chat-completions/{self.model}"
+
+    @staticmethod
+    def _parse_body(body: str) -> dict:
+        """JSON 우선, 실패 시 SSE(data: {...}) 방어 파싱.
+
+        엔드포인트 호스트가 스트리밍 계열이라 Accept 협상이 어긋나면 SSE 로 올 수 있다.
+        그 경우 마지막 result 이벤트의 본문을 취한다.
+        """
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError:
+            pass
+        merged: dict = {}
+        text_parts: list[str] = []
+        for line in body.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            chunk = line[5:].strip()
+            if not chunk or chunk == "[DONE]":
+                continue
+            try:
+                evt = json.loads(chunk)
+            except json.JSONDecodeError:
+                continue
+            msg = (evt.get("message") or evt.get("result", {}).get("message") or {})
+            if isinstance(msg.get("content"), str):
+                text_parts.append(msg["content"])
+            merged = evt
+        if text_parts:
+            merged.setdefault("result", {}).setdefault("message", {})["content"] = "".join(text_parts)
+        if merged:
+            return merged
+        raise RuntimeError(f"HCX 응답을 JSON/SSE 로 해석하지 못했다: {body[:200]!r}")
 
     def complete(self, messages: list[Message], temperature: float = 0.2,
                  max_tokens: int = 2048, **kw) -> Completion:
@@ -71,9 +115,11 @@ class HyperClovaX:
             raise RuntimeError(
                 "CLOVASTUDIO_API_KEY 가 없다. 네이버클라우드 콘솔에서 발급 후 .env 에 넣을 것."
             )
+        # HCX 는 temperature 0 을 거부하는 버전이 있다(0 초과 요구). 0.0 요청은
+        # 의미상 '최대 결정성' 이므로 최솟값으로 클램프한다.
         payload = {
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "temperature": temperature,
+            "temperature": max(temperature, 0.01),
             "maxTokens": max_tokens,
             **kw,
         }
@@ -83,6 +129,7 @@ class HyperClovaX:
             headers={
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
+                "Accept": "application/json",   # 없으면 스트리밍 호스트가 SSE 로 답할 수 있다
             },
         )
 
@@ -91,7 +138,7 @@ class HyperClovaX:
             started = time.monotonic()
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                    data = self._parse_body(resp.read().decode("utf-8"))
                 text = (
                     data.get("result", {}).get("message", {}).get("content")
                     or data.get("result", {}).get("outputText")
@@ -141,6 +188,7 @@ class Gemini:
     timeout: int = 60
     max_retries: int = 2
     name: str = "gemini(임시)"
+    compliant: bool = False
 
     def _endpoint(self, model: str) -> str:
         return (f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -205,6 +253,7 @@ class Stub:
     """HCX 키 수령 전 배선 확인 전용. 품질 평가에 쓰지 말 것."""
 
     name: str = "stub"
+    compliant: bool = False
 
     def complete(self, messages: list[Message], **kw) -> Completion:
         last = messages[-1].content if messages else ""
@@ -228,12 +277,20 @@ def get_llm(backend: str | None = None) -> LLM:
     if backend in ("gemini", "temp"):
         llm = Gemini()
         if llm.api_key:
-            print("[llm] ⚠️ 임시 백엔드(Gemini) 사용 중 — 이 결과는 제출·수치 근거로 쓸 수 없다.")
+            print("[llm] [경고] 임시 백엔드(Gemini) 사용 중 — 이 결과는 제출·수치 근거로 쓸 수 없다.")
             return llm
         print("[llm] GEMINI_API_KEY 없음 → stub")
         return Stub()
     if backend == "hcx":
-        return HyperClovaX()
+        # 명시적으로 HCX 를 요구했는데 키가 없으면 조용한 강등 대신 즉시 실패한다.
+        # 제출 환경은 LLM_BACKEND=hcx 로 고정해 키 누락이 하드 에러가 되게 한다.
+        hcx = HyperClovaX()
+        if not hcx.api_key:
+            raise SystemExit(
+                "[llm] LLM_BACKEND=hcx 인데 CLOVASTUDIO_API_KEY 가 없다. "
+                "키를 .env 에 넣거나 백엔드를 바꿔라 — 조용한 임시 백엔드 강등은 실격 사유다."
+            )
+        return hcx
 
     # auto
     hcx = HyperClovaX()
@@ -241,7 +298,7 @@ def get_llm(backend: str | None = None) -> LLM:
         return hcx
     gem = Gemini()
     if gem.api_key:
-        print("[llm] ⚠️ CLOVASTUDIO_API_KEY 없음 → 임시로 Gemini 사용. "
+        print("[llm] [경고] CLOVASTUDIO_API_KEY 없음 → 임시로 Gemini 사용. "
               "제출 전 반드시 HCX 로 전환하고 정확도를 재측정할 것.")
         return gem
     print("[llm] 경고: 사용 가능한 모델 키가 없다 — stub 으로 대체한다. "
@@ -251,13 +308,63 @@ def get_llm(backend: str | None = None) -> LLM:
 
 # --------------------------------------------------------------------- 구조화 출력
 
-JSON_BLOCK = re.compile(r"\{.*\}", re.S)
+JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+
+
+def _extract_json(raw: str) -> dict | None:
+    """응답에서 JSON 객체 하나를 뽑는다.
+
+    탐욕적 `\\{.*\\}` 는 모델이 중괄호 포함 설명·복수 블록을 붙이면 오매칭한다.
+    순서: ① 전체가 JSON ② ```json 펜스 안 ③ 첫 '{' 부터 중괄호 짝 맞춰 스캔.
+    """
+    raw = raw.strip()
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        pass
+    m = JSON_FENCE.search(raw)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    start = raw.find("{")
+    while start != -1:
+        depth, in_str, esc = 0, False, False
+        for i in range(start, len(raw)):
+            ch = raw[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        obj = json.loads(raw[start:i + 1])
+                        if isinstance(obj, dict):
+                            return obj
+                    except json.JSONDecodeError:
+                        break
+        start = raw.find("{", start + 1)
+    return None
 
 
 def complete_json(llm: LLM, messages: list[Message], *, retries: int = 2, **kw) -> dict:
     """JSON 응답을 강제한다.
 
-    모델이 ```json 펜스나 설명 문장을 붙여 오는 경우가 흔해, 중괄호 블록만 뽑아낸다.
+    모델이 ```json 펜스나 설명 문장을 붙여 오는 경우가 흔해, 균형 스캔으로 뽑아낸다.
     실패하면 파싱 오류를 그대로 되먹여 한 번 더 시킨다 — 이 재시도 루프의 성공률이
     모델마다 다르고, 그래서 '막판 모델 교체'가 위험하다.
     """
@@ -265,14 +372,10 @@ def complete_json(llm: LLM, messages: list[Message], *, retries: int = 2, **kw) 
     for attempt in range(retries + 1):
         out = llm.complete(convo, **kw)
         raw = out.text.strip()
-        match = JSON_BLOCK.search(raw)
-        if match:
-            try:
-                return json.loads(match.group(0))
-            except json.JSONDecodeError as exc:
-                error = str(exc)
-        else:
-            error = "JSON 객체를 찾지 못했다"
+        obj = _extract_json(raw)
+        if obj is not None:
+            return obj
+        error = "JSON 객체를 찾지 못했다"
         if attempt < retries:
             convo = convo + [
                 Message("assistant", raw[:1000]),

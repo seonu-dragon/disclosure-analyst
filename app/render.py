@@ -26,6 +26,7 @@ HCX 키를 기다리는 동안의 임시방편이 아니라 **영구 자산**이
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 from retrieval import Evidence
@@ -62,9 +63,10 @@ class Answer:
     refused: bool = False           # 범위 밖 요구를 거절함
     clarifying: bool = False        # 되묻는 중
     no_records: bool = False        # 조회는 됐고 결과가 0건
+    brief: dict | None = None       # 통합 애널리스트 뷰(구조화). 채점 계약 밖의 부가 필드.
 
     def as_dict(self) -> dict:
-        return {
+        out = {
             "answer": self.text,
             "citations": [c.url for c in self.citations],
             "sources": [str(c) for c in self.citations],
@@ -73,6 +75,9 @@ class Answer:
             "clarifying": self.clarifying,
             "noRecords": self.no_records,
         }
+        if self.brief is not None:
+            out["brief"] = self.brief
+        return out
 
 
 # --------------------------------------------------------------------- 이벤트 서술
@@ -215,18 +220,19 @@ def render(ev: Evidence) -> Answer:
     if not ev.found:
         return Answer(ev.reason or "조회 결과가 없습니다.", no_records=True)
 
+    # 통합 애널리스트 뷰 — 텍스트 요약(채점용)은 그대로 두고 구조화 brief 를 함께 싣는다.
+    if getattr(ev, "overview", None):
+        return Answer(ev.overview.get("text", ""), citations=ev.citations,
+                      brief=ev.overview)
+
     parts: list[str] = []
     company = route.company.resolved if route.company and route.company.resolved else None
     if company:
         parts.append(f"{company.name}({company.ticker}) 조회 결과입니다.")
 
-    # 임팩트 질의는 "주가가 어떻게 반응했나" 를 묻는다. 공시만 돌려주고 조용히 넘어가면
-    # 질문의 절반을 답하지 않은 채 답한 척하는 것이다 — 못 하는 것은 못 한다고 말한다.
-    if route.intent is Intent.IMPACT:
-        parts.append(
-            "※ 주가 반응(초과수익률)은 현재 계산할 수 없습니다. 주가 데이터 소스가 "
-            "연결되지 않았습니다. 아래는 해당 공시의 조건 정보이며, 주가 반응은 포함되지 "
-            "않았습니다.")
+    # 임팩트 질의는 "주가가 어떻게 반응했나" 를 묻는다. 주가 반응(시장조정 초과수익률)은
+    # 사전계산 인덱스에서 비교군 블록에 얹는다 — 계산 불가한 건은 블록이 그 사실을 밝힌다.
+    # (아래 impact.comparable_block 이 CAR 포함 여부까지 책임진다.)
 
     if ev.multi_tranche and len(ev.events) > 1:
         parts.append("※ 서로 다른 발행 건이 포함돼 있습니다. 아래 접수번호로 구분해 주세요.")
@@ -307,20 +313,66 @@ def render(ev: Evidence) -> Answer:
         for d in ev.disclosures[:10]:
             parts.append(f"  {d['fileDate']} {d['title']}")
 
-    # ② 임팩트 리포트의 주가 없이 가능한 부분 — 유사 조건 비교군 + 회사 과거 동일 이벤트.
-    # (주가 반응은 못 하지만 "무엇과 비교할지" 는 인덱스로 만든다.)
+    # ② 임팩트 리포트 — 유사 조건 비교군 + 회사 과거 동일 이벤트 + 사전계산 CAR.
     if route.intent is Intent.IMPACT and ev.events:
+        block = ""
         try:
             import impact
             tk = company.ticker if company else ""
             block = impact.comparable_block(ev.events, ticker=tk)
-            if block:
-                parts.append("")
-                parts.append(block)
-        except Exception:
-            pass
+        except Exception as exc:
+            # 비교군 실패를 조용히 삼키면 임팩트 질의가 조건 나열로 강등된 이유를
+            # 아무도 모른다 — 로그에는 남긴다.
+            print(f"[render] impact 비교군 생성 실패: {type(exc).__name__}: {exc}")
+        if block:
+            parts.append("")
+            parts.append(block)
+        if "초과수익률" not in (block or ""):
+            parts.append("")
+            parts.append("※ 이 공시의 주가 반응(초과수익률)은 현재 계산할 수 없어 "
+                         "포함하지 않았습니다. 0% 가 아니라 '미산출' 입니다.")
 
-    return Answer("\n".join(parts).strip(), citations=ev.citations)
+    text = "\n".join(parts).strip()
+
+    # 내용 없는 답 방지 — 회사 헤더 한 줄만 남으면 '조회는 됐는데 답이 없는' 애매한
+    # 출력이 된다(부재도 아니고 답도 아님). 무엇이 비었는지 정직하게 말한다.
+    only_header = (company and text == f"{company.name}({company.ticker}) 조회 결과입니다.")
+    if only_header or not text:
+        base = f"{company.name}({company.ticker})" if company else "요청하신 항목"
+        text = (f"{base}에 대해 해당 유형의 정형 데이터를 찾지 못했습니다. "
+                f"공시 유형이나 기간을 함께 말씀해 주시면 다시 조회하겠습니다.")
+
+    # 인용 보정 — 수치가 담긴 이벤트를 보여주면서 citations 가 비면 '근거 없는 수치' 가
+    # 된다(must_cite 계약 위반). 이벤트의 접수번호로 DART 원문 링크를 복원한다.
+    citations = list(ev.citations)
+    if not citations and (ev.events or ev.chains):
+        citations = _citations_from_events(ev.events)
+
+    return Answer(text, citations=citations)
+
+
+class _Rcept:
+    """접수번호만으로 만든 최소 인용 — Citation 과 같은 인터페이스(url·str)."""
+
+    def __init__(self, rcept_no: str, label: str):
+        self.url = f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}"
+        self._label = label
+
+    def __str__(self) -> str:
+        return f"{self._label} {self.url}"
+
+
+def _citations_from_events(events: list) -> list:
+    out, seen = [], set()
+    for e in events or []:
+        rc = str((e.get("raw") or {}).get("rcept_no", ""))
+        if rc and rc not in seen:
+            seen.add(rc)
+            out.append(_Rcept(rc, e.get("eventKind", "공시")))
+    return out
+
+
+_BOOT_LOCK = threading.Lock()
 
 
 def answer(query: str) -> dict:
@@ -331,11 +383,14 @@ def answer(query: str) -> dict:
     from dart_client import DartClient
 
     global _INDEX, _CLIENT
-    try:
-        _INDEX
-    except NameError:
-        _INDEX = entities.EntityIndex()
-        _CLIENT = DartClient()
+    # 워밍업이 실패한 채 서빙에 들어오면 첫 동시 요청들이 EntityIndex/DartClient 를
+    # 중복 생성하며 경쟁한다 — 초기화는 한 번만.
+    with _BOOT_LOCK:
+        try:
+            _INDEX
+        except NameError:
+            _INDEX = entities.EntityIndex()
+            _CLIENT = DartClient()
 
     route = router_mod.route(query, _INDEX)
     ev = retrieval.fetch(route, _CLIENT)

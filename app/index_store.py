@@ -78,14 +78,40 @@ CREATE TABLE IF NOT EXISTS ingest_log (
     events      INTEGER,
     updated_at  TEXT
 );
+
+-- 레이어2 CAR 사전계산. 이벤트 반응(공시 전후 초과수익률)을 질의 때 라이브로 돌리면
+-- 이벤트 많은 회사가 첫 로드 10초씩 걸린다. 크로스섹션과 같은 논리로 미리 계산해 둔다.
+CREATE TABLE IF NOT EXISTS event_car (
+    rcept_no    TEXT PRIMARY KEY,
+    ticker      TEXT NOT NULL,
+    event_kind  TEXT NOT NULL,
+    api         TEXT,
+    corp_cls    TEXT,
+    event_date  TEXT NOT NULL,
+    car_d0      REAL,               -- 누적초과수익률(%) D0 기준
+    car_d1      REAL,               -- D+1 기준
+    ar_json     TEXT,               -- D0 윈도우 [{off,ar}] 미니차트용
+    status      TEXT NOT NULL,      -- 'ok' | 'no_price' | 그 외 제외 사유
+    computed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_car_api  ON event_car(api);
+CREATE INDEX IF NOT EXISTS ix_car_tick ON event_car(ticker);
+CREATE INDEX IF NOT EXISTS ix_car_cls  ON event_car(corp_cls);
 """
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
     path = path or DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
+    # 서버가 CAR write-through 로 쓰는 동안 읽기가 막히지 않도록 WAL. busy_timeout 으로
+    # 쓰기 경합(사전계산 병행 등)도 즉시 죽지 않고 기다린다.
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+    except sqlite3.OperationalError:
+        pass
     conn.executescript(SCHEMA)
     return conn
 
@@ -174,7 +200,13 @@ def ingest_day(conn: sqlite3.Connection, client: DartClient, day: date,
                 #    우선순위: 이사회 결의일 → 접수번호에서 뽑은 접수일 → 대표 공시일.
                 rcept_date = (f"{rcept[:4]}-{rcept[4:6]}-{rcept[6:8]}"
                               if len(rcept) >= 8 and rcept[:8].isdigit() else None)
-                event_date = v.get("boardDate") or rcept_date or r["fileDate"]
+                #    단, 접수일보다 **미래의 이사회일**은 일정 오기입이다(스팩 합병 예정일이
+                #    boardDate 로 들어온 실사례 — 타임라인·CAR 창에 미래일이 섞인다).
+                #    이사회 결의 없이 접수될 수는 있어도 접수 뒤에 결의될 수는 없다.
+                board = v.get("boardDate")
+                if board and rcept_date and str(board) > rcept_date:
+                    board = None
+                event_date = board or rcept_date or r["fileDate"]
 
                 conn.execute(
                     "INSERT OR REPLACE INTO events "
@@ -201,6 +233,7 @@ def ingest_day(conn: sqlite3.Connection, client: DartClient, day: date,
 def ingest_range(begin: date, end: date, *, force: bool = False,
                  conn: sqlite3.Connection | None = None,
                  client: DartClient | None = None,
+                 precompute_car: bool = True,
                  verbose: bool = True) -> IngestResult:
     conn = conn or connect()
     client = client or DartClient()
@@ -218,6 +251,18 @@ def ingest_range(begin: date, end: date, *, force: bool = False,
                 if verbose:
                     print(f"  {day} 공시 {n_d:4d} · 이벤트 {n_e:3d}")
         day += timedelta(days=1)
+
+    # 레이어2 CAR 자동 편입 — 사후 윈도우가 완성된(≥7일 지난) 새 CB·유증 이벤트를 계산해
+    # 인덱스에 쌓는다. 방금 난 공시는 D+5 가 아직 없으므로 min_age_days 로 미룬다.
+    if precompute_car:
+        try:
+            import car_index
+            st = car_index.precompute(min_age_days=7, verbose=False)
+            if verbose and st.get("계산"):
+                print(f"  CAR 사전계산: 신규 {st['계산']}건 (ok {st['ok']} · 무주가 {st['no_price']})")
+        except Exception as exc:
+            if verbose:
+                print(f"  CAR 사전계산 건너뜀: {type(exc).__name__}")
     return res
 
 
@@ -229,8 +274,9 @@ def coverage(conn: sqlite3.Connection | None = None) -> dict:
         "SELECT COUNT(*) n, MIN(day) a, MAX(day) b FROM ingest_log").fetchone()
     d = conn.execute("SELECT COUNT(*) c FROM disclosures").fetchone()["c"]
     e = conn.execute("SELECT COUNT(*) c FROM events").fetchone()["c"]
+    car = conn.execute("SELECT COUNT(*) c FROM event_car WHERE status='ok'").fetchone()["c"]
     return {"수집일수": row["n"], "기간": f"{row['a']} ~ {row['b']}" if row["n"] else "없음",
-            "공시": d, "정형이벤트": e}
+            "공시": d, "정형이벤트": e, "CAR사전계산": car}
 
 
 def query_events(conn: sqlite3.Connection, *, api: str | None = None,

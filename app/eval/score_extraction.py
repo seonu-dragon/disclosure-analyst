@@ -182,10 +182,10 @@ def main() -> int:
     args = ap.parse_args()
 
     import llm as llm_mod
-    backend_name = llm_mod.get_llm(args.backend).name
-    print(f"백엔드: {backend_name}")
-    if "임시" in backend_name or backend_name == "stub":
-        print("⚠️ HyperCLOVA X 가 아닙니다. 이 점수는 제출물에 쓸 수 없습니다.\n")
+    backend = llm_mod.get_llm(args.backend)
+    print(f"백엔드: {backend.name}")
+    if not getattr(backend, "compliant", False):
+        print("[경고] HyperCLOVA X 가 아닙니다. 이 점수는 제출물에 쓸 수 없습니다.\n")
 
     total = Score()
     if args.only != "corrections":
