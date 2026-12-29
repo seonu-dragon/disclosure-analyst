@@ -1,7 +1,7 @@
 # Disclosure Analyst — 구현
 
 제10회 미래에셋증권 AI Festival 주제3(공시 Agent) 출품작. 기획은 `../disclosure-analyst-기획정리.md`,
-대회 요강은 `../대회요강-조사정리.md`.
+
 
 ## 현재 상태 (2026.07.18)
 
